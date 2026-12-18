@@ -1,0 +1,18 @@
+{
+  "name": "MY MONEY - 개인 가계부",
+  "short_name": "MY MONEY",
+  "description": "오프라인을 지원하는 미니멀 개인 가계부",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#F4F6F9",
+  "theme_color": "#FFFFFF",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
