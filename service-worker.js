@@ -13,7 +13,7 @@ const ASSETS = [
   './backup.js',
   './app.js',
   './manifest.json',
-  './icons/icon.svg'
+  './icon.svg'
 ];
 
 self.addEventListener('install', (event) => {
