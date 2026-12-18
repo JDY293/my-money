@@ -156,7 +156,7 @@
       document.getElementById('tx-form-heading').textContent = '거래 수정';
       document.getElementById('btn-cancel-edit').classList.remove('hidden');
       document.getElementById('btn-tx-submit').textContent = '수정 완료';
-      document.getElementById('tx-amount').value = tx.amount;
+      document.getElementById('tx-amount').value = Number(tx.amount).toLocaleString('ko-KR');
       document.getElementById('tx-date').value = tx.date;
       document.getElementById('tx-title').value = tx.title || '';
       document.getElementById('tx-memo').value = tx.memo || '';
@@ -425,12 +425,18 @@
 
     document.getElementById('btn-cancel-edit').addEventListener('click', () => app.cancelEditTx());
 
+    // 금액 입력 시 실시간 천 단위 쉼표 표시
+    document.getElementById('tx-amount').addEventListener('input', (e) => {
+      const digits = e.target.value.replace(/[^0-9]/g, '');
+      e.target.value = digits ? Number(digits).toLocaleString('ko-KR') : '';
+    });
+
     document.getElementById('tx-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       if (app.state.isSubmitting) return;
       app.state.isSubmitting = true;
       try {
-        const amount = Math.round(Number(document.getElementById('tx-amount').value) || 0);
+        const amount = Math.round(Number(document.getElementById('tx-amount').value.replace(/,/g, '')) || 0);
         if (amount <= 0) {
           app.showToast('1원 이상의 금액을 입력해 주세요.');
           return;
