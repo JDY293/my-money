@@ -13,6 +13,7 @@ const ASSETS = [
   './backup.js',
   './app.js',
   './manifest.json',
+  './icon.png',
   './icon.svg'
 ];
 
