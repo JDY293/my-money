@@ -194,8 +194,12 @@ export function createApiServices(): ServiceContainer {
       remove: (id) => apiRequest<void>(`/categories/${id}`, { method: 'DELETE' }),
     },
     budgets: {
-      getMonthBudget: (yearMonth) =>
-        apiRequest<Budget | null>(`/budgets?yearMonth=${encodeURIComponent(yearMonth)}`),
+      getMonthBudget: async (yearMonth) => {
+        const data = await apiRequest<Budget | string | null>(
+          `/budgets?yearMonth=${encodeURIComponent(yearMonth)}`
+        );
+        return data && typeof data === 'object' ? data : null;
+      },
       saveMonthBudget: (yearMonth, amount) =>
         apiRequest<Budget>('/budgets', { method: 'PUT', body: JSON.stringify({ yearMonth, amount }) }),
     },
