@@ -1,0 +1,9 @@
+build/
+.gradle/
+.idea/
+*.log
+.env
+.env.*
+src/test/
+README.md
+HELP.md

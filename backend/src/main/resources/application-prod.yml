@@ -1,0 +1,47 @@
+# Production profile tuned for Render Free (512MB RAM) + Neon Free PostgreSQL
+server:
+  address: 0.0.0.0
+  port: ${PORT:8080}
+
+spring:
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+    hikari:
+      # Minimal pool to conserve Neon Free CU-hours and allow compute scale-to-zero
+      maximum-pool-size: 3
+      minimum-idle: 0
+      idle-timeout: 30000
+      max-lifetime: 300000
+      connection-timeout: 15000
+      initialization-fail-timeout: 30000
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    clean-disabled: true
+    validate-on-migrate: true
+
+logging:
+  level:
+    root: INFO
+    org.springframework.jdbc: WARN
+    org.flywaydb: INFO
+    com.zaxxer.hikari: WARN
+
+app:
+  jwt:
+    secret: ${JWT_SECRET}
+    access-expiration-seconds: ${JWT_ACCESS_EXP_SECONDS:900}
+    refresh-expiration-seconds: ${JWT_REFRESH_EXP_SECONDS:1209600}
+  cookie:
+    # Cross-site cookies between Cloudflare Pages (*.pages.dev) and Render (*.onrender.com)
+    secure: true
+    same-site: ${COOKIE_SAME_SITE:None}
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS}
+  email:
+    provider-configured: ${EMAIL_PROVIDER_CONFIGURED:false}
+  bank:
+    # Strictly disabled in production until real bank API contracts are finalized
+    mock-enabled: false
