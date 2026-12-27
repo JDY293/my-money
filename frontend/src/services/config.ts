@@ -6,5 +6,5 @@ export const APP_ENV = {
   isDev: import.meta.env.DEV,
   isProd: import.meta.env.PROD,
   useMockServices: import.meta.env.DEV && import.meta.env.VITE_USE_MOCK !== 'false',
-  apiBaseUrl: (import.meta.env.VITE_API_BASE_URL as string | undefined) || '/api/v1',
+  apiBaseUrl: (import.meta.env.VITE_API_BASE_URL as string | undefined) || '/api',
 } as const;
