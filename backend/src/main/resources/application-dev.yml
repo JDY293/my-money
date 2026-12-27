@@ -1,0 +1,7 @@
+app:
+  cookie:
+    secure: false
+  bank:
+    mock-enabled: true
+  email:
+    provider-configured: false

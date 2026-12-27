@@ -1,0 +1,29 @@
+spring:
+  application:
+    name: my-money-backend
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/mymoney}
+    username: ${DB_USERNAME:mymoney}
+    password: ${DB_PASSWORD:}
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+server:
+  port: ${PORT:8080}
+
+app:
+  jwt:
+    # Set JWT_SECRET in production (minimum 32 bytes / 256 bits)
+    secret: ${JWT_SECRET:dev-only-insecure-secret-change-in-production-32bytes-min}
+    access-expiration-seconds: ${JWT_ACCESS_EXP_SECONDS:900}
+    refresh-expiration-seconds: ${JWT_REFRESH_EXP_SECONDS:1209600}
+  cookie:
+    secure: ${COOKIE_SECURE:true}
+    same-site: ${COOKIE_SAME_SITE:Lax}
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173}
+  email:
+    provider-configured: ${EMAIL_PROVIDER_CONFIGURED:false}
+  bank:
+    mock-enabled: ${BANK_MOCK_ENABLED:false}
