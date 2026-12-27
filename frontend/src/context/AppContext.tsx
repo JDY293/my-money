@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { services } from '../services';
+import { setOnAuthExpired } from '../services/api/httpClient';
 import type { UserProfile } from '../types/domain';
 import { getCurrentYearMonth, shiftYearMonth } from '../utils/format';
 
@@ -58,6 +59,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 2800);
   }, []);
+
+  useEffect(() => {
+    setOnAuthExpired(() => {
+      setUser(null);
+      showToast('인증이 만료되었습니다. 다시 로그인해 주세요.', 'error');
+    });
+    return () => setOnAuthExpired(null);
+  }, [showToast]);
 
   const prevMonth = useCallback(() => setYearMonth((ym) => shiftYearMonth(ym, -1)), []);
   const nextMonth = useCallback(() => setYearMonth((ym) => shiftYearMonth(ym, 1)), []);

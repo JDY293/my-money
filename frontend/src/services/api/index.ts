@@ -17,7 +17,7 @@ import type {
   UserProfile,
 } from '../../types/domain';
 import type { ServiceContainer } from '../interfaces';
-import { apiRequest, setAccessToken } from './httpClient';
+import { apiRequest, getAccessToken, setAccessToken, tryRefreshToken } from './httpClient';
 
 function buildTxQuery(filter?: TransactionFilter): string {
   const qs = new URLSearchParams();
@@ -44,6 +44,10 @@ export function createApiServices(): ServiceContainer {
     auth: {
       async getCurrentUser() {
         try {
+          if (!getAccessToken()) {
+            const renewed = await tryRefreshToken();
+            if (!renewed) return null;
+          }
           return await apiRequest<UserProfile>('/users/me');
         } catch {
           return null;
