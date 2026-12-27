@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <title>MY-MONEY</title>
+    <script>
+      // GitHub Pages SPA fallback: preserves client-side route under /my-money/
+      (function () {
+        var baseSegments = 1; // '/my-money/'
+        var loc = window.location;
+        var pathParts = loc.pathname.split('/').slice(1);
+        var base = '/' + pathParts.slice(0, baseSegments).join('/');
+        var route = '/' + pathParts.slice(baseSegments).join('/');
+        var query = loc.search ? '&q=' + encodeURIComponent(loc.search.slice(1)) : '';
+        var target = base + '/?p=' + encodeURIComponent(route) + query + loc.hash;
+        loc.replace(target);
+      })();
+    </script>
+  </head>
+  <body></body>
+</html>

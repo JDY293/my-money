@@ -87,7 +87,7 @@ const AppRoutes: React.FC = () => {
 };
 
 export const App: React.FC = () => (
-  <BrowserRouter>
+  <BrowserRouter basename={import.meta.env.BASE_URL}>
     <AppProvider>
       <AppRoutes />
     </AppProvider>
