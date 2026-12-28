@@ -24,18 +24,20 @@ public class BankSyncScheduler {
     private static final Logger log = LoggerFactory.getLogger(BankSyncScheduler.class);
     private final NamedParameterJdbcTemplate jdbc;
     private final BankSyncService syncService;
+    private final DbValues dbValues;
 
-    public BankSyncScheduler(NamedParameterJdbcTemplate jdbc, BankSyncService syncService) {
+    public BankSyncScheduler(NamedParameterJdbcTemplate jdbc, BankSyncService syncService, DbValues dbValues) {
         this.jdbc = jdbc;
         this.syncService = syncService;
+        this.dbValues = dbValues;
     }
 
     // Default: every 6 hours (conservative against bank API rate limits)
     @Scheduled(fixedDelayString = "${app.bank.auto-sync.interval-ms:21600000}")
     public void runScheduledSync() {
         List<Map<String, Object>> active = jdbc.queryForList(
-            "SELECT id, user_id FROM bank_connections WHERE status = 'CONNECTED' AND auto_sync_enabled = 1",
-            Map.of()
+            "SELECT id, user_id FROM bank_connections WHERE status = 'CONNECTED' AND auto_sync_enabled = :autoSyncEnabled",
+            Map.of("autoSyncEnabled", dbValues.boolParam(true))
         );
         for (Map<String, Object> row : active) {
             UUID connId = DbValues.toUuid(row.get("id"));

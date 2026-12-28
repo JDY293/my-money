@@ -1,6 +1,7 @@
 package com.mymoney.common;
 
 import java.lang.reflect.Method;
+import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -8,19 +9,65 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.Objects;
 import java.util.UUID;
+import javax.sql.DataSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Component;
 
 /**
  * PostgreSQL / Oracle / H2 간 공통 JDBC 타입 변환 유틸리티.
- * - UUID <-> VARCHAR2(36)
- * - Boolean <-> NUMBER(1) (0/1)
- * - TIMESTAMP WITH TIME ZONE / Oracle TIMESTAMPTZ <-> Instant
- * - Oracle 빈 문자열(NULL) -> "" DTO 정규화
+ * - 실행 시점 DataSource의 DatabaseMetaData.getDatabaseProductName()을 1회 감지해 재사용한다.
+ * - UUID 바인딩: Oracle -> String, PostgreSQL / H2 -> UUID
+ * - Boolean 바인딩: Oracle -> Integer(0/1), PostgreSQL / H2 -> Boolean
+ * - 읽기(getUuid, getBool, getInstant, nonNullStr)는 정적 헬퍼로 공통 지원한다.
  */
-public final class DbValues {
-    private DbValues() {}
+@Component
+public class DbValues {
+    public enum DbType {
+        ORACLE,
+        POSTGRESQL,
+        H2,
+        OTHER;
 
-    public static String toStr(UUID value) {
-        return value == null ? null : value.toString();
+        public static DbType fromProductName(String productName) {
+            if (productName == null) return OTHER;
+            String normalized = productName.toLowerCase();
+            if (normalized.contains("oracle")) return ORACLE;
+            if (normalized.contains("postgres")) return POSTGRESQL;
+            if (normalized.contains("h2")) return H2;
+            return OTHER;
+        }
+    }
+
+    private final DbType dbType;
+
+    @Autowired
+    public DbValues(DataSource dataSource) {
+        this(detectDbType(dataSource));
+    }
+
+    public DbValues(DbType dbType) {
+        this.dbType = dbType == null ? DbType.OTHER : dbType;
+    }
+
+    public static DbType detectDbType(DataSource dataSource) {
+        try (Connection conn = dataSource.getConnection()) {
+            return DbType.fromProductName(conn.getMetaData().getDatabaseProductName());
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to detect database product name", e);
+        }
+    }
+
+    public DbType getDbType() {
+        return dbType;
+    }
+
+    public Object idParam(UUID value) {
+        if (value == null) return null;
+        return dbType == DbType.ORACLE ? value.toString() : value;
+    }
+
+    public Object boolParam(boolean value) {
+        return dbType == DbType.ORACLE ? Integer.valueOf(value ? 1 : 0) : Boolean.valueOf(value);
     }
 
     public static UUID toUuid(Object value) {
@@ -32,10 +79,6 @@ public final class DbValues {
 
     public static UUID getUuid(ResultSet rs, String column) throws SQLException {
         return toUuid(rs.getObject(column));
-    }
-
-    public static int toBoolInt(boolean value) {
-        return value ? 1 : 0;
     }
 
     public static boolean getBool(ResultSet rs, String column) throws SQLException {

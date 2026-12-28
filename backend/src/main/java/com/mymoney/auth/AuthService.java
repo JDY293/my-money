@@ -34,19 +34,22 @@ public class AuthService {
     private final JwtService jwtService;
     private final AppProperties properties;
     private final EmailDeliveryService emailDelivery;
+    private final DbValues dbValues;
 
     public AuthService(
         NamedParameterJdbcTemplate jdbc,
         PasswordEncoder passwordEncoder,
         JwtService jwtService,
         AppProperties properties,
-        EmailDeliveryService emailDelivery
+        EmailDeliveryService emailDelivery,
+        DbValues dbValues
     ) {
         this.jdbc = jdbc;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.properties = properties;
         this.emailDelivery = emailDelivery;
+        this.dbValues = dbValues;
     }
 
     public record LoginBundle(AuthTokenResponse response, String rawRefreshToken) {}
@@ -67,18 +70,19 @@ public class AuthService {
         jdbc.update(
             """
             INSERT INTO users (id, email, password_hash, display_name, email_verified, role, status)
-            VALUES (:id, :email, :pw, :name, 0, 'USER', 'ACTIVE')
+            VALUES (:id, :email, :pw, :name, :emailVerified, 'USER', 'ACTIVE')
             """,
             new MapSqlParameterSource()
-                .addValue("id", DbValues.toStr(userId))
+                .addValue("id", dbValues.idParam(userId))
                 .addValue("email", email)
                 .addValue("pw", passwordEncoder.encode(req.password()))
                 .addValue("name", req.displayName().trim())
+                .addValue("emailVerified", dbValues.boolParam(false))
         );
 
         jdbc.update(
             "INSERT INTO user_settings (user_id, currency, theme) VALUES (:uid, 'KRW', 'light')",
-            Map.of("uid", DbValues.toStr(userId))
+            Map.of("uid", dbValues.idParam(userId))
         );
 
         seedDefaultsForUser(userId);
@@ -96,8 +100,8 @@ public class AuthService {
     public MessageResponse verifyEmail(String rawToken) {
         UUID userId = consumeVerificationToken(rawToken, "EMAIL_VERIFY");
         jdbc.update(
-            "UPDATE users SET email_verified = 1, updated_at = CURRENT_TIMESTAMP WHERE id = :id",
-            Map.of("id", DbValues.toStr(userId))
+            "UPDATE users SET email_verified = :emailVerified, updated_at = CURRENT_TIMESTAMP WHERE id = :id",
+            Map.of("id", dbValues.idParam(userId), "emailVerified", dbValues.boolParam(true))
         );
         return new MessageResponse("이메일 인증이 완료되었습니다.", "VERIFIED");
     }
@@ -156,7 +160,7 @@ public class AuthService {
             // Reuse detected -> revoke whole token family!
             jdbc.update(
                 "UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE family_id = :fid AND revoked_at IS NULL",
-                Map.of("fid", DbValues.toStr(familyId))
+                Map.of("fid", dbValues.idParam(familyId))
             );
             throw new ApiException(HttpStatus.UNAUTHORIZED, "REFRESH_TOKEN_REUSED", "보안 위협이 감지되어 모든 세션이 종료되었습니다.");
         }
@@ -172,7 +176,7 @@ public class AuthService {
         ));
         jdbc.update(
             "UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP, replaced_by = :nextId WHERE id = :id",
-            new MapSqlParameterSource().addValue("nextId", DbValues.toStr(newId)).addValue("id", DbValues.toStr(tokenId))
+            new MapSqlParameterSource().addValue("nextId", dbValues.idParam(newId)).addValue("id", dbValues.idParam(tokenId))
         );
 
         UserProfileResponse profile = getUserProfile(userId);
@@ -214,11 +218,11 @@ public class AuthService {
             "UPDATE users SET password_hash = :pw, updated_at = CURRENT_TIMESTAMP WHERE id = :id",
             new MapSqlParameterSource()
                 .addValue("pw", passwordEncoder.encode(req.newPassword()))
-                .addValue("id", DbValues.toStr(userId))
+                .addValue("id", dbValues.idParam(userId))
         );
         jdbc.update(
             "UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = :uid AND revoked_at IS NULL",
-            Map.of("uid", DbValues.toStr(userId))
+            Map.of("uid", dbValues.idParam(userId))
         );
         return new MessageResponse("비밀번호가 변경되었습니다. 다시 로그인해 주세요.", "PASSWORD_RESET");
     }
@@ -232,7 +236,7 @@ public class AuthService {
             LEFT JOIN user_settings s ON s.user_id = u.id
             WHERE u.id = :id
             """,
-            Map.of("id", DbValues.toStr(userId)),
+            Map.of("id", dbValues.idParam(userId)),
             (rs, rowNum) -> new UserProfileResponse(
                 DbValues.getUuid(rs, "id"),
                 rs.getString("email"),
@@ -254,7 +258,7 @@ public class AuthService {
     public UserProfileResponse updateProfile(UUID userId, String displayName) {
         jdbc.update(
             "UPDATE users SET display_name = :name, updated_at = CURRENT_TIMESTAMP WHERE id = :id",
-            new MapSqlParameterSource().addValue("name", displayName.trim()).addValue("id", DbValues.toStr(userId))
+            new MapSqlParameterSource().addValue("name", displayName.trim()).addValue("id", dbValues.idParam(userId))
         );
         return getUserProfile(userId);
     }
@@ -263,14 +267,14 @@ public class AuthService {
     public void deleteUser(UUID userId, String password) {
         String hash = jdbc.queryForObject(
             "SELECT password_hash FROM users WHERE id = :id",
-            Map.of("id", DbValues.toStr(userId)),
+            Map.of("id", dbValues.idParam(userId)),
             String.class
         );
         if (hash == null || !passwordEncoder.matches(password, hash)) {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "INVALID_PASSWORD", "비밀번호가 일치하지 않습니다.");
         }
         // Foreign keys with ON DELETE CASCADE remove all user-owned data cleanly
-        jdbc.update("DELETE FROM users WHERE id = :id", Map.of("id", DbValues.toStr(userId)));
+        jdbc.update("DELETE FROM users WHERE id = :id", Map.of("id", dbValues.idParam(userId)));
     }
 
     private String issueRefreshToken(UUID userId, UUID familyId, String deviceLabel) {
@@ -283,10 +287,10 @@ public class AuthService {
             VALUES (:id, :uid, :hash, :fid, :label, :exp)
             """,
             new MapSqlParameterSource()
-                .addValue("id", DbValues.toStr(UUID.randomUUID()))
-                .addValue("uid", DbValues.toStr(userId))
+                .addValue("id", dbValues.idParam(UUID.randomUUID()))
+                .addValue("uid", dbValues.idParam(userId))
                 .addValue("hash", hash)
-                .addValue("fid", DbValues.toStr(familyId))
+                .addValue("fid", dbValues.idParam(familyId))
                 .addValue("label", deviceLabel != null && !deviceLabel.isBlank() ? deviceLabel : "Web Browser")
                 .addValue("exp", Timestamp.from(exp))
         );
@@ -303,8 +307,8 @@ public class AuthService {
             VALUES (:id, :uid, :type, :hash, :exp)
             """,
             new MapSqlParameterSource()
-                .addValue("id", DbValues.toStr(UUID.randomUUID()))
-                .addValue("uid", DbValues.toStr(userId))
+                .addValue("id", dbValues.idParam(UUID.randomUUID()))
+                .addValue("uid", dbValues.idParam(userId))
                 .addValue("type", type)
                 .addValue("hash", hash)
                 .addValue("exp", Timestamp.from(exp))
@@ -334,7 +338,7 @@ public class AuthService {
         }
         jdbc.update(
             "UPDATE verification_tokens SET used_at = CURRENT_TIMESTAMP WHERE id = :id",
-            Map.of("id", DbValues.toStr(DbValues.toUuid(row.get("id"))))
+            Map.of("id", dbValues.idParam(DbValues.toUuid(row.get("id"))))
         );
         return DbValues.toUuid(row.get("user_id"));
     }
@@ -363,13 +367,14 @@ public class AuthService {
             jdbc.update(
                 """
                 INSERT INTO accounts (id, user_id, name, account_type, initial_balance, is_active)
-                VALUES (:id, :uid, :name, :type, 0, 1)
+                VALUES (:id, :uid, :name, :type, 0, :isActive)
                 """,
                 new MapSqlParameterSource()
-                    .addValue("id", DbValues.toStr(UUID.randomUUID()))
-                    .addValue("uid", DbValues.toStr(userId))
+                    .addValue("id", dbValues.idParam(UUID.randomUUID()))
+                    .addValue("uid", dbValues.idParam(userId))
                     .addValue("name", a[0])
                     .addValue("type", a[1])
+                    .addValue("isActive", dbValues.boolParam(true))
             );
         }
     }
@@ -378,14 +383,15 @@ public class AuthService {
         jdbc.update(
             """
             INSERT INTO categories (id, user_id, name, tx_type, color, is_default)
-            VALUES (:id, :uid, :name, :type, :color, 1)
+            VALUES (:id, :uid, :name, :type, :color, :isDefault)
             """,
             new MapSqlParameterSource()
-                .addValue("id", DbValues.toStr(UUID.randomUUID()))
-                .addValue("uid", DbValues.toStr(userId))
+                .addValue("id", dbValues.idParam(UUID.randomUUID()))
+                .addValue("uid", dbValues.idParam(userId))
                 .addValue("name", name)
                 .addValue("type", type)
                 .addValue("color", color)
+                .addValue("isDefault", dbValues.boolParam(true))
         );
     }
 }

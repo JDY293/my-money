@@ -35,6 +35,7 @@ public class BankSyncService {
     private final List<BankProviderAdapter> adapters;
     private final TokenCryptoService tokenCrypto;
     private final TransactionCategorizer categorizer;
+    private final DbValues dbValues;
     private final Set<UUID> runningConnections = ConcurrentHashMap.newKeySet();
 
     public BankSyncService(
@@ -42,13 +43,15 @@ public class BankSyncService {
         AppProperties properties,
         List<BankProviderAdapter> adapters,
         TokenCryptoService tokenCrypto,
-        TransactionCategorizer categorizer
+        TransactionCategorizer categorizer,
+        DbValues dbValues
     ) {
         this.jdbc = jdbc;
         this.properties = properties;
         this.adapters = adapters;
         this.tokenCrypto = tokenCrypto;
         this.categorizer = categorizer;
+        this.dbValues = dbValues;
     }
 
     public List<BankCatalogItemDto> listCatalog(UUID userIdOrNull) {
@@ -133,7 +136,7 @@ public class BankSyncService {
             WHERE bc.user_id = :uid
             ORDER BY bc.created_at DESC
             """,
-            Map.of("uid", DbValues.toStr(userId)),
+            Map.of("uid", dbValues.idParam(userId)),
             (rs, i) -> {
                 Timestamp syncTs = rs.getTimestamp("last_synced_at");
                 return new BankConnectionDto(
@@ -168,8 +171,8 @@ public class BankSyncService {
                 .addValue("rt", tokenCrypto.encrypt(refreshToken))
                 .addValue("exp", expiresAt != null ? Timestamp.from(expiresAt) : null)
                 .addValue("scope", scope)
-                .addValue("id", DbValues.toStr(connectionId))
-                .addValue("uid", DbValues.toStr(userId))
+                .addValue("id", dbValues.idParam(connectionId))
+                .addValue("uid", dbValues.idParam(userId))
         );
     }
 
@@ -186,13 +189,15 @@ public class BankSyncService {
         jdbc.update(
             """
             INSERT INTO bank_connections (id, user_id, provider_code, bank_code, bank_name, status, auto_sync_enabled, is_mock)
-            VALUES (:id, :uid, 'MOCK_DEV_PROVIDER', :code, :name, 'CONNECTED', 0, 1)
+            VALUES (:id, :uid, 'MOCK_DEV_PROVIDER', :code, :name, 'CONNECTED', :autoSyncEnabled, :isMock)
             """,
             new MapSqlParameterSource()
-                .addValue("id", DbValues.toStr(id))
-                .addValue("uid", DbValues.toStr(userId))
+                .addValue("id", dbValues.idParam(id))
+                .addValue("uid", dbValues.idParam(userId))
                 .addValue("code", bank.code())
                 .addValue("name", bank.name())
+                .addValue("autoSyncEnabled", dbValues.boolParam(false))
+                .addValue("isMock", dbValues.boolParam(true))
         );
         return listConnections(userId).stream().filter(c -> c.id().equals(id)).findFirst().orElseThrow();
     }
@@ -202,9 +207,9 @@ public class BankSyncService {
         int updated = jdbc.update(
             "UPDATE bank_connections SET auto_sync_enabled = :enabled, updated_at = CURRENT_TIMESTAMP WHERE id = :id AND user_id = :uid",
             new MapSqlParameterSource()
-                .addValue("enabled", DbValues.toBoolInt(enabled))
-                .addValue("id", DbValues.toStr(connectionId))
-                .addValue("uid", DbValues.toStr(userId))
+                .addValue("enabled", dbValues.boolParam(enabled))
+                .addValue("id", dbValues.idParam(connectionId))
+                .addValue("uid", dbValues.idParam(userId))
         );
         if (updated == 0) throw new ApiException(HttpStatus.NOT_FOUND, "CONNECTION_NOT_FOUND", "연결 정보를 찾을 수 없습니다.");
         return listConnections(userId).stream().filter(c -> c.id().equals(connectionId)).findFirst().orElseThrow();
@@ -214,7 +219,7 @@ public class BankSyncService {
     public void disconnect(UUID userId, UUID connectionId) {
         List<Map<String, Object>> rows = jdbc.queryForList(
             "SELECT bank_code, access_token_enc, external_user_seq_no FROM bank_connections WHERE id = :id AND user_id = :uid",
-            Map.of("id", DbValues.toStr(connectionId), "uid", DbValues.toStr(userId))
+            Map.of("id", dbValues.idParam(connectionId), "uid", dbValues.idParam(userId))
         );
         if (!rows.isEmpty()) {
             Map<String, Object> r = rows.get(0);
@@ -233,20 +238,20 @@ public class BankSyncService {
                         "UPDATE bank_connections SET failure_reason = :reason, updated_at = CURRENT_TIMESTAMP WHERE id = :id AND user_id = :uid",
                         new MapSqlParameterSource()
                             .addValue("reason", "원격 연결 해제 실패(로컬 토큰 폐기 진행): " + ex.getClass().getSimpleName())
-                            .addValue("id", DbValues.toStr(connectionId))
-                            .addValue("uid", DbValues.toStr(userId))
+                            .addValue("id", dbValues.idParam(connectionId))
+                            .addValue("uid", dbValues.idParam(userId))
                     );
                 }
             }
             // Always clear encrypted tokens locally before removing the connection record
             jdbc.update(
                 "UPDATE bank_connections SET access_token_enc = NULL, refresh_token_enc = NULL WHERE id = :id AND user_id = :uid",
-                Map.of("id", DbValues.toStr(connectionId), "uid", DbValues.toStr(userId))
+                Map.of("id", dbValues.idParam(connectionId), "uid", dbValues.idParam(userId))
             );
         }
         jdbc.update(
             "DELETE FROM bank_connections WHERE id = :id AND user_id = :uid",
-            Map.of("id", DbValues.toStr(connectionId), "uid", DbValues.toStr(userId))
+            Map.of("id", dbValues.idParam(connectionId), "uid", dbValues.idParam(userId))
         );
     }
 
@@ -269,9 +274,9 @@ public class BankSyncService {
                 VALUES (:id, :uid, :cid, 'MANUAL', 'RUNNING', :started)
                 """,
                 new MapSqlParameterSource()
-                    .addValue("id", DbValues.toStr(jobId))
-                    .addValue("uid", DbValues.toStr(userId))
-                    .addValue("cid", DbValues.toStr(connectionId))
+                    .addValue("id", dbValues.idParam(jobId))
+                    .addValue("uid", dbValues.idParam(userId))
+                    .addValue("cid", dbValues.idParam(connectionId))
                     .addValue("started", Timestamp.from(started))
             );
 
@@ -311,7 +316,7 @@ public class BankSyncService {
                 new MapSqlParameterSource()
                     .addValue("st", "FAILED".equals(status) ? "FAILED" : "COMPLETED")
                     .addValue("fin", Timestamp.from(finished))
-                    .addValue("id", DbValues.toStr(jobId))
+                    .addValue("id", dbValues.idParam(jobId))
             );
             jdbc.update(
                 """
@@ -323,16 +328,16 @@ public class BankSyncService {
                 )
                 """,
                 new MapSqlParameterSource()
-                    .addValue("id", DbValues.toStr(logId))
-                    .addValue("uid", DbValues.toStr(userId))
-                    .addValue("cid", DbValues.toStr(connectionId))
-                    .addValue("jid", DbValues.toStr(jobId))
+                    .addValue("id", dbValues.idParam(logId))
+                    .addValue("uid", dbValues.idParam(userId))
+                    .addValue("cid", dbValues.idParam(connectionId))
+                    .addValue("jid", dbValues.idParam(jobId))
                     .addValue("st", status)
                     .addValue("fetched", fetched)
                     .addValue("inserted", inserted)
                     .addValue("skipped", skipped)
                     .addValue("err", errorMessage)
-                    .addValue("mock", DbValues.toBoolInt(isMock))
+                    .addValue("mock", dbValues.boolParam(isMock))
                     .addValue("started", Timestamp.from(started))
                     .addValue("fin", Timestamp.from(finished))
             );
@@ -350,8 +355,8 @@ public class BankSyncService {
                     .addValue("ins", inserted)
                     .addValue("skip", skipped)
                     .addValue("err", errorMessage)
-                    .addValue("cid", DbValues.toStr(connectionId))
-                    .addValue("uid", DbValues.toStr(userId))
+                    .addValue("cid", dbValues.idParam(connectionId))
+                    .addValue("uid", dbValues.idParam(userId))
             );
 
             return new SyncLogDto(logId, connectionId, conn.bankName(), "MANUAL", status, fetched, inserted, skipped, errorMessage, started, finished, isMock);
@@ -380,7 +385,7 @@ public class BankSyncService {
         // Verify connection belongs to this user
         Integer connExists = jdbc.queryForObject(
             "SELECT COUNT(*) FROM bank_connections WHERE id = :cid AND user_id = :uid",
-            Map.of("cid", DbValues.toStr(connectionId), "uid", DbValues.toStr(userId)),
+            Map.of("cid", dbValues.idParam(connectionId), "uid", dbValues.idParam(userId)),
             Integer.class
         );
         if (connExists == null || connExists == 0) {
@@ -429,8 +434,8 @@ public class BankSyncService {
                 WHERE user_id = :uid AND bank_connection_id = :cid AND external_tx_id = :extId
                 """,
                 Map.of(
-                    "uid", DbValues.toStr(userId),
-                    "cid", DbValues.toStr(connectionId),
+                    "uid", dbValues.idParam(userId),
+                    "cid", dbValues.idParam(connectionId),
                     "extId", externalTxId
                 ),
                 Integer.class
@@ -448,7 +453,7 @@ public class BankSyncService {
                   AND (external_tx_id = :extId OR import_hash = :hash)
                 """,
                 Map.of(
-                    "uid", DbValues.toStr(userId),
+                    "uid", dbValues.idParam(userId),
                     "extId", externalTxId,
                     "hash", fallbackHash
                 ),
@@ -503,19 +508,19 @@ public class BankSyncService {
                 )
                 """,
                 new MapSqlParameterSource()
-                    .addValue("id", DbValues.toStr(txId))
-                    .addValue("uid", DbValues.toStr(userId))
+                    .addValue("id", dbValues.idParam(txId))
+                    .addValue("uid", dbValues.idParam(userId))
                     .addValue("type", txType)
                     .addValue("amount", dto.amount())
                     .addValue("txDate", Date.valueOf(dto.txDate()))
-                    .addValue("catId", DbValues.toStr(categoryId))
-                    .addValue("accId", DbValues.toStr(accountId))
+                    .addValue("catId", dbValues.idParam(categoryId))
+                    .addValue("accId", dbValues.idParam(accountId))
                     .addValue("title", title)
                     .addValue("memo", memo)
                     .addValue("extId", externalTxId)
                     .addValue("hash", fallbackHash)
                     .addValue("status", txStatus)
-                    .addValue("origTxId", DbValues.toStr(originalTxUuid))
+                    .addValue("origTxId", dbValues.idParam(originalTxUuid))
                     .addValue("confidence", classification.confidence())
                     .addValue("counterparty", counterparty)
                     .addValue("balanceAfter", dto.balanceAfter())
@@ -530,11 +535,11 @@ public class BankSyncService {
                 )
                 """,
                 new MapSqlParameterSource()
-                    .addValue("id", DbValues.toStr(UUID.randomUUID()))
-                    .addValue("uid", DbValues.toStr(userId))
-                    .addValue("cid", DbValues.toStr(connectionId))
+                    .addValue("id", dbValues.idParam(UUID.randomUUID()))
+                    .addValue("uid", dbValues.idParam(userId))
+                    .addValue("cid", dbValues.idParam(connectionId))
                     .addValue("extId", externalTxId)
-                    .addValue("txId", DbValues.toStr(txId))
+                    .addValue("txId", dbValues.idParam(txId))
                     .addValue("hash", fallbackHash)
             );
             inserted++;
@@ -553,8 +558,8 @@ public class BankSyncService {
               AND t.user_id = :uid
             """,
             Map.of(
-                "uid", DbValues.toStr(userId),
-                "cid", DbValues.toStr(connectionId),
+                "uid", dbValues.idParam(userId),
+                "cid", dbValues.idParam(connectionId),
                 "extId", externalTxId
             ),
             String.class
@@ -567,7 +572,7 @@ public class BankSyncService {
             SELECT id FROM transactions
             WHERE user_id = :uid AND source_type = 'BANK_API' AND external_tx_id = :extId
             """,
-            Map.of("uid", DbValues.toStr(userId), "extId", externalTxId),
+            Map.of("uid", dbValues.idParam(userId), "extId", externalTxId),
             String.class
         );
         return direct.isEmpty() ? null : DbValues.toUuid(direct.get(0));
@@ -581,8 +586,8 @@ public class BankSyncService {
                 WHERE user_id = :uid AND bank_connection_id = :cid AND external_account_id = :extAccId
                 """,
                 Map.of(
-                    "uid", DbValues.toStr(userId),
-                    "cid", DbValues.toStr(connectionId),
+                    "uid", dbValues.idParam(userId),
+                    "cid", dbValues.idParam(connectionId),
                     "extAccId", externalAccountId.trim()
                 ),
                 String.class
@@ -597,7 +602,7 @@ public class BankSyncService {
             WHERE user_id = :uid AND bank_connection_id = :cid
             ORDER BY created_at ASC
             """,
-            Map.of("uid", DbValues.toStr(userId), "cid", DbValues.toStr(connectionId)),
+            Map.of("uid", dbValues.idParam(userId), "cid", dbValues.idParam(connectionId)),
             String.class
         );
         return fallback.isEmpty() ? null : DbValues.toUuid(fallback.get(0));
@@ -609,7 +614,7 @@ public class BankSyncService {
         }
         List<String> exact = jdbc.queryForList(
             "SELECT id FROM categories WHERE user_id = :uid AND tx_type = :type AND name = :name",
-            Map.of("uid", DbValues.toStr(userId), "type", txType, "name", categoryName),
+            Map.of("uid", dbValues.idParam(userId), "type", txType, "name", categoryName),
             String.class
         );
         if (!exact.isEmpty()) {
@@ -617,7 +622,7 @@ public class BankSyncService {
         }
         List<String> fallback = jdbc.queryForList(
             "SELECT id FROM categories WHERE user_id = :uid AND tx_type = :type AND name = '기타'",
-            Map.of("uid", DbValues.toStr(userId), "type", txType),
+            Map.of("uid", dbValues.idParam(userId), "type", txType),
             String.class
         );
         return fallback.isEmpty() ? null : DbValues.toUuid(fallback.get(0));
@@ -632,10 +637,10 @@ public class BankSyncService {
             WHERE l.user_id = :uid
             """
         );
-        MapSqlParameterSource params = new MapSqlParameterSource().addValue("uid", DbValues.toStr(userId));
+        MapSqlParameterSource params = new MapSqlParameterSource().addValue("uid", dbValues.idParam(userId));
         if (connectionId != null) {
             sql.append(" AND l.bank_connection_id = :cid");
-            params.addValue("cid", DbValues.toStr(connectionId));
+            params.addValue("cid", dbValues.idParam(connectionId));
         }
         if (status != null && !status.isBlank() && !"ALL".equals(status)) {
             sql.append(" AND l.status = :st");

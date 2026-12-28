@@ -23,10 +23,12 @@ import org.springframework.transaction.annotation.Transactional;
 public class LedgerService {
     private final NamedParameterJdbcTemplate jdbc;
     private final AppProperties properties;
+    private final DbValues dbValues;
 
-    public LedgerService(NamedParameterJdbcTemplate jdbc, AppProperties properties) {
+    public LedgerService(NamedParameterJdbcTemplate jdbc, AppProperties properties, DbValues dbValues) {
         this.jdbc = jdbc;
         this.properties = properties;
+        this.dbValues = dbValues;
     }
 
     // ---- Accounts ----
@@ -53,7 +55,7 @@ public class LedgerService {
             WHERE a.user_id = :uid
             ORDER BY a.created_at ASC
             """,
-            Map.of("uid", DbValues.toStr(userId)),
+            Map.of("uid", dbValues.idParam(userId)),
             (rs, i) -> {
                 UUID id = DbValues.getUuid(rs, "id");
                 long init = rs.getLong("initial_balance");
@@ -88,14 +90,15 @@ public class LedgerService {
         jdbc.update(
             """
             INSERT INTO accounts (id, user_id, name, account_type, initial_balance, is_active)
-            VALUES (:id, :uid, :name, :type, :init, 1)
+            VALUES (:id, :uid, :name, :type, :init, :isActive)
             """,
             new MapSqlParameterSource()
-                .addValue("id", DbValues.toStr(id))
-                .addValue("uid", DbValues.toStr(userId))
+                .addValue("id", dbValues.idParam(id))
+                .addValue("uid", dbValues.idParam(userId))
                 .addValue("name", req.name().trim())
                 .addValue("type", req.accountType().trim())
                 .addValue("init", req.initialBalance())
+                .addValue("isActive", dbValues.boolParam(true))
         );
         return getAccount(userId, id);
     }
@@ -112,8 +115,8 @@ public class LedgerService {
                 .addValue("name", req.name().trim())
                 .addValue("type", req.accountType().trim())
                 .addValue("init", req.initialBalance())
-                .addValue("id", DbValues.toStr(id))
-                .addValue("uid", DbValues.toStr(userId))
+                .addValue("id", dbValues.idParam(id))
+                .addValue("uid", dbValues.idParam(userId))
         );
         if (updated == 0) throw new ApiException(HttpStatus.NOT_FOUND, "ACCOUNT_NOT_FOUND", "계좌를 찾을 수 없습니다.");
         return getAccount(userId, id);
@@ -124,9 +127,9 @@ public class LedgerService {
         int updated = jdbc.update(
             "UPDATE accounts SET is_active = :active, updated_at = CURRENT_TIMESTAMP WHERE id = :id AND user_id = :uid",
             new MapSqlParameterSource()
-                .addValue("active", DbValues.toBoolInt(active))
-                .addValue("id", DbValues.toStr(id))
-                .addValue("uid", DbValues.toStr(userId))
+                .addValue("active", dbValues.boolParam(active))
+                .addValue("id", dbValues.idParam(id))
+                .addValue("uid", dbValues.idParam(userId))
         );
         if (updated == 0) throw new ApiException(HttpStatus.NOT_FOUND, "ACCOUNT_NOT_FOUND", "계좌를 찾을 수 없습니다.");
         return getAccount(userId, id);
@@ -137,9 +140,9 @@ public class LedgerService {
         int updated = jdbc.update(
             "UPDATE accounts SET is_hidden = :hidden, updated_at = CURRENT_TIMESTAMP WHERE id = :id AND user_id = :uid",
             new MapSqlParameterSource()
-                .addValue("hidden", DbValues.toBoolInt(hidden))
-                .addValue("id", DbValues.toStr(id))
-                .addValue("uid", DbValues.toStr(userId))
+                .addValue("hidden", dbValues.boolParam(hidden))
+                .addValue("id", dbValues.idParam(id))
+                .addValue("uid", dbValues.idParam(userId))
         );
         if (updated == 0) throw new ApiException(HttpStatus.NOT_FOUND, "ACCOUNT_NOT_FOUND", "계좌를 찾을 수 없습니다.");
         return getAccount(userId, id);
@@ -154,7 +157,7 @@ public class LedgerService {
             WHERE c.user_id = :uid
             ORDER BY c.tx_type ASC, c.created_at ASC
             """,
-            Map.of("uid", DbValues.toStr(userId)),
+            Map.of("uid", dbValues.idParam(userId)),
             (rs, i) -> new CategoryDto(
                 DbValues.getUuid(rs, "id"),
                 rs.getString("name"),
@@ -172,14 +175,15 @@ public class LedgerService {
         jdbc.update(
             """
             INSERT INTO categories (id, user_id, name, tx_type, color, is_default)
-            VALUES (:id, :uid, :name, :type, :color, 0)
+            VALUES (:id, :uid, :name, :type, :color, :isDefault)
             """,
             new MapSqlParameterSource()
-                .addValue("id", DbValues.toStr(id))
-                .addValue("uid", DbValues.toStr(userId))
+                .addValue("id", dbValues.idParam(id))
+                .addValue("uid", dbValues.idParam(userId))
                 .addValue("name", req.name().trim())
                 .addValue("type", req.txType())
                 .addValue("color", req.color())
+                .addValue("isDefault", dbValues.boolParam(false))
         );
         return new CategoryDto(id, req.name().trim(), req.txType(), req.color(), false, 0);
     }
@@ -191,8 +195,8 @@ public class LedgerService {
             new MapSqlParameterSource()
                 .addValue("name", req.name().trim())
                 .addValue("color", req.color())
-                .addValue("id", DbValues.toStr(id))
-                .addValue("uid", DbValues.toStr(userId))
+                .addValue("id", dbValues.idParam(id))
+                .addValue("uid", dbValues.idParam(userId))
         );
         if (updated == 0) throw new ApiException(HttpStatus.NOT_FOUND, "CATEGORY_NOT_FOUND", "카테고리를 찾을 수 없습니다.");
         return listCategories(userId).stream().filter(c -> c.id().equals(id)).findFirst().orElseThrow();
@@ -200,7 +204,7 @@ public class LedgerService {
 
     @Transactional
     public void deleteCategory(UUID userId, UUID id) {
-        jdbc.update("DELETE FROM categories WHERE id = :id AND user_id = :uid", Map.of("id", DbValues.toStr(id), "uid", DbValues.toStr(userId)));
+        jdbc.update("DELETE FROM categories WHERE id = :id AND user_id = :uid", Map.of("id", dbValues.idParam(id), "uid", dbValues.idParam(userId)));
     }
 
     // ---- Transactions ----
@@ -215,7 +219,7 @@ public class LedgerService {
         String query
     ) {
         StringBuilder sql = new StringBuilder("SELECT * FROM transactions WHERE user_id = :uid");
-        MapSqlParameterSource params = new MapSqlParameterSource().addValue("uid", DbValues.toStr(userId));
+        MapSqlParameterSource params = new MapSqlParameterSource().addValue("uid", dbValues.idParam(userId));
 
         if (from == null && to == null && yearMonth != null && yearMonth.matches("\\d{4}-\\d{2}")) {
             YearMonth ym = YearMonth.parse(yearMonth);
@@ -237,11 +241,11 @@ public class LedgerService {
         }
         if (categoryId != null) {
             sql.append(" AND category_id = :categoryId");
-            params.addValue("categoryId", DbValues.toStr(categoryId));
+            params.addValue("categoryId", dbValues.idParam(categoryId));
         }
         if (accountId != null) {
             sql.append(" AND (account_id = :accountId OR from_account_id = :accountId OR to_account_id = :accountId)");
-            params.addValue("accountId", DbValues.toStr(accountId));
+            params.addValue("accountId", dbValues.idParam(accountId));
         }
         if (query != null && !query.isBlank()) {
             sql.append(" AND (LOWER(title) LIKE :q OR LOWER(memo) LIKE :q)");
@@ -254,7 +258,7 @@ public class LedgerService {
     public TransactionDto getTransaction(UUID userId, UUID id) {
         List<TransactionDto> list = jdbc.query(
             "SELECT * FROM transactions WHERE id = :id AND user_id = :uid",
-            Map.of("id", DbValues.toStr(id), "uid", DbValues.toStr(userId)),
+            Map.of("id", dbValues.idParam(id), "uid", dbValues.idParam(userId)),
             this::mapTx
         );
         if (list.isEmpty()) throw new ApiException(HttpStatus.NOT_FOUND, "TX_NOT_FOUND", "거래를 찾을 수 없습니다.");
@@ -279,15 +283,15 @@ public class LedgerService {
             )
             """,
             new MapSqlParameterSource()
-                .addValue("id", DbValues.toStr(id))
-                .addValue("uid", DbValues.toStr(userId))
+                .addValue("id", dbValues.idParam(id))
+                .addValue("uid", dbValues.idParam(userId))
                 .addValue("txType", req.txType())
                 .addValue("amount", req.amount())
                 .addValue("txDate", Date.valueOf(req.txDate()))
-                .addValue("categoryId", "TRANSFER".equals(req.txType()) ? null : DbValues.toStr(req.categoryId()))
-                .addValue("accountId", "TRANSFER".equals(req.txType()) ? null : DbValues.toStr(req.accountId()))
-                .addValue("fromAccountId", "TRANSFER".equals(req.txType()) ? DbValues.toStr(req.fromAccountId()) : null)
-                .addValue("toAccountId", "TRANSFER".equals(req.txType()) ? DbValues.toStr(req.toAccountId()) : null)
+                .addValue("categoryId", "TRANSFER".equals(req.txType()) ? null : dbValues.idParam(req.categoryId()))
+                .addValue("accountId", "TRANSFER".equals(req.txType()) ? null : dbValues.idParam(req.accountId()))
+                .addValue("fromAccountId", "TRANSFER".equals(req.txType()) ? dbValues.idParam(req.fromAccountId()) : null)
+                .addValue("toAccountId", "TRANSFER".equals(req.txType()) ? dbValues.idParam(req.toAccountId()) : null)
                 .addValue("title", req.title() != null ? req.title().trim() : "")
                 .addValue("memo", req.memo() != null ? req.memo().trim() : "")
                 .addValue("sourceType", source)
@@ -328,16 +332,16 @@ public class LedgerService {
                 .addValue("txType", nextType)
                 .addValue("amount", req.amount() != null ? req.amount() : existing.amount())
                 .addValue("txDate", Date.valueOf(req.txDate() != null ? req.txDate() : existing.txDate()))
-                .addValue("categoryId", DbValues.toStr(nextCat))
-                .addValue("accountId", DbValues.toStr(nextAcc))
-                .addValue("fromAccountId", DbValues.toStr(nextFrom))
-                .addValue("toAccountId", DbValues.toStr(nextTo))
+                .addValue("categoryId", dbValues.idParam(nextCat))
+                .addValue("accountId", dbValues.idParam(nextAcc))
+                .addValue("fromAccountId", dbValues.idParam(nextFrom))
+                .addValue("toAccountId", dbValues.idParam(nextTo))
                 .addValue("title", req.title() != null ? req.title().trim() : existing.title())
                 .addValue("memo", req.memo() != null ? req.memo().trim() : existing.memo())
                 .addValue("catSource", nextCatSource)
                 .addValue("catConf", nextCatConfidence)
-                .addValue("id", DbValues.toStr(id))
-                .addValue("uid", DbValues.toStr(userId))
+                .addValue("id", dbValues.idParam(id))
+                .addValue("uid", dbValues.idParam(userId))
         );
         return getTransaction(userId, id);
     }
@@ -346,7 +350,7 @@ public class LedgerService {
     public void deleteTransaction(UUID userId, UUID id) {
         int deleted = jdbc.update(
             "DELETE FROM transactions WHERE id = :id AND user_id = :uid",
-            Map.of("id", DbValues.toStr(id), "uid", DbValues.toStr(userId))
+            Map.of("id", dbValues.idParam(id), "uid", dbValues.idParam(userId))
         );
         if (deleted == 0) throw new ApiException(HttpStatus.NOT_FOUND, "TX_NOT_FOUND", "거래를 찾을 수 없습니다.");
     }
@@ -354,7 +358,7 @@ public class LedgerService {
     public List<ImportCandidateDto> previewImport(UUID userId, List<ImportCandidateDto> rows) {
         Set<String> existing = new HashSet<>(jdbc.queryForList(
             "SELECT import_hash FROM transactions WHERE user_id = :uid AND import_hash IS NOT NULL",
-            Map.of("uid", DbValues.toStr(userId)),
+            Map.of("uid", dbValues.idParam(userId)),
             String.class
         ));
         return rows.stream()
@@ -373,7 +377,7 @@ public class LedgerService {
     public ImportCommitResultDto commitImport(UUID userId, List<ImportCandidateDto> rows) {
         Set<String> existing = new HashSet<>(jdbc.queryForList(
             "SELECT import_hash FROM transactions WHERE user_id = :uid AND import_hash IS NOT NULL",
-            Map.of("uid", DbValues.toStr(userId)),
+            Map.of("uid", dbValues.idParam(userId)),
             String.class
         ));
         int inserted = 0;
@@ -422,7 +426,7 @@ public class LedgerService {
     public BudgetDto getMonthBudget(UUID userId, String yearMonth) {
         List<Map<String, Object>> rows = jdbc.queryForList(
             "SELECT id, amount FROM budgets WHERE user_id = :uid AND year_month = :ym AND category_id IS NULL",
-            new MapSqlParameterSource().addValue("uid", DbValues.toStr(userId)).addValue("ym", yearMonth)
+            new MapSqlParameterSource().addValue("uid", dbValues.idParam(userId)).addValue("ym", yearMonth)
         );
         if (rows.isEmpty()) return null;
         long amount = ((Number) rows.get(0).get("amount")).longValue();
@@ -441,15 +445,15 @@ public class LedgerService {
                 "UPDATE budgets SET amount = :amount, updated_at = CURRENT_TIMESTAMP WHERE id = :id AND user_id = :uid",
                 new MapSqlParameterSource()
                     .addValue("amount", req.amount())
-                    .addValue("id", DbValues.toStr(existing.id()))
-                    .addValue("uid", DbValues.toStr(userId))
+                    .addValue("id", dbValues.idParam(existing.id()))
+                    .addValue("uid", dbValues.idParam(userId))
             );
         } else {
             jdbc.update(
                 "INSERT INTO budgets (id, user_id, year_month, category_id, amount) VALUES (:id, :uid, :ym, NULL, :amount)",
                 new MapSqlParameterSource()
-                    .addValue("id", DbValues.toStr(UUID.randomUUID()))
-                    .addValue("uid", DbValues.toStr(userId))
+                    .addValue("id", dbValues.idParam(UUID.randomUUID()))
+                    .addValue("uid", dbValues.idParam(userId))
                     .addValue("ym", req.yearMonth())
                     .addValue("amount", req.amount())
             );
@@ -461,7 +465,7 @@ public class LedgerService {
     public List<RecurringRuleDto> listRecurringRules(UUID userId) {
         return jdbc.query(
             "SELECT * FROM recurring_rules WHERE user_id = :uid ORDER BY created_at DESC",
-            Map.of("uid", DbValues.toStr(userId)),
+            Map.of("uid", dbValues.idParam(userId)),
             (rs, i) -> {
                 Date end = rs.getDate("end_date");
                 return new RecurringRuleDto(
@@ -490,7 +494,7 @@ public class LedgerService {
             WHERE o.user_id = :uid AND o.status = 'PENDING'
             ORDER BY o.scheduled_date ASC
             """,
-            Map.of("uid", DbValues.toStr(userId)),
+            Map.of("uid", dbValues.idParam(userId)),
             (rs, i) -> new RecurringOccurrenceDto(
                 DbValues.getUuid(rs, "id"),
                 DbValues.getUuid(rs, "recurring_rule_id"),
@@ -510,19 +514,20 @@ public class LedgerService {
         jdbc.update(
             """
             INSERT INTO recurring_rules (id, user_id, tx_type, title, amount, category_id, account_id, frequency, start_date, end_date, next_date, is_active)
-            VALUES (:id, :uid, :txType, :title, :amount, :categoryId, :accountId, :freq, :start, :end, :start, 1)
+            VALUES (:id, :uid, :txType, :title, :amount, :categoryId, :accountId, :freq, :start, :end, :start, :isActive)
             """,
             new MapSqlParameterSource()
-                .addValue("id", DbValues.toStr(id))
-                .addValue("uid", DbValues.toStr(userId))
+                .addValue("id", dbValues.idParam(id))
+                .addValue("uid", dbValues.idParam(userId))
                 .addValue("txType", req.txType())
                 .addValue("title", req.title().trim())
                 .addValue("amount", req.amount())
-                .addValue("categoryId", DbValues.toStr(req.categoryId()))
-                .addValue("accountId", DbValues.toStr(req.accountId()))
+                .addValue("categoryId", dbValues.idParam(req.categoryId()))
+                .addValue("accountId", dbValues.idParam(req.accountId()))
                 .addValue("freq", req.frequency())
                 .addValue("start", Date.valueOf(req.startDate()))
                 .addValue("end", req.endDate() != null ? Date.valueOf(req.endDate()) : null)
+                .addValue("isActive", dbValues.boolParam(true))
         );
         if (!req.startDate().isAfter(LocalDate.now())) {
             jdbc.update(
@@ -531,9 +536,9 @@ public class LedgerService {
                 VALUES (:id, :uid, :rid, :date, 'PENDING')
                 """,
                 new MapSqlParameterSource()
-                    .addValue("id", DbValues.toStr(UUID.randomUUID()))
-                    .addValue("uid", DbValues.toStr(userId))
-                    .addValue("rid", DbValues.toStr(id))
+                    .addValue("id", dbValues.idParam(UUID.randomUUID()))
+                    .addValue("uid", dbValues.idParam(userId))
+                    .addValue("rid", dbValues.idParam(id))
                     .addValue("date", Date.valueOf(req.startDate()))
             );
         }
@@ -545,9 +550,9 @@ public class LedgerService {
         int updated = jdbc.update(
             "UPDATE recurring_rules SET is_active = :active WHERE id = :id AND user_id = :uid",
             new MapSqlParameterSource()
-                .addValue("active", DbValues.toBoolInt(active))
-                .addValue("id", DbValues.toStr(id))
-                .addValue("uid", DbValues.toStr(userId))
+                .addValue("active", dbValues.boolParam(active))
+                .addValue("id", dbValues.idParam(id))
+                .addValue("uid", dbValues.idParam(userId))
         );
         if (updated == 0) throw new ApiException(HttpStatus.NOT_FOUND, "RULE_NOT_FOUND", "반복 규칙을 찾을 수 없습니다.");
         return listRecurringRules(userId).stream().filter(r -> r.id().equals(id)).findFirst().orElseThrow();
@@ -555,7 +560,7 @@ public class LedgerService {
 
     @Transactional
     public void deleteRecurringRule(UUID userId, UUID id) {
-        jdbc.update("DELETE FROM recurring_rules WHERE id = :id AND user_id = :uid", Map.of("id", DbValues.toStr(id), "uid", DbValues.toStr(userId)));
+        jdbc.update("DELETE FROM recurring_rules WHERE id = :id AND user_id = :uid", Map.of("id", dbValues.idParam(id), "uid", dbValues.idParam(userId)));
     }
 
     @Transactional
@@ -568,7 +573,7 @@ public class LedgerService {
             JOIN recurring_rules r ON r.id = o.recurring_rule_id
             WHERE o.id = :id AND o.user_id = :uid
             """,
-            new MapSqlParameterSource().addValue("id", DbValues.toStr(occurrenceId)).addValue("uid", DbValues.toStr(userId))
+            new MapSqlParameterSource().addValue("id", dbValues.idParam(occurrenceId)).addValue("uid", dbValues.idParam(userId))
         );
         if (rows.isEmpty()) throw new ApiException(HttpStatus.NOT_FOUND, "OCC_NOT_FOUND", "예정 거래를 찾을 수 없습니다.");
         Map<String, Object> row = rows.get(0);
@@ -592,16 +597,16 @@ public class LedgerService {
         jdbc.update(
             "UPDATE recurring_occurrences SET status = 'CONFIRMED', transaction_id = :txId WHERE id = :id AND user_id = :uid",
             new MapSqlParameterSource()
-                .addValue("txId", DbValues.toStr(tx.id()))
-                .addValue("id", DbValues.toStr(occurrenceId))
-                .addValue("uid", DbValues.toStr(userId))
+                .addValue("txId", dbValues.idParam(tx.id()))
+                .addValue("id", dbValues.idParam(occurrenceId))
+                .addValue("uid", dbValues.idParam(userId))
         );
         jdbc.update(
             "UPDATE recurring_rules SET next_date = :next WHERE id = :rid AND user_id = :uid",
             new MapSqlParameterSource()
                 .addValue("next", Date.valueOf(advanceDate(date, (String) row.get("frequency"))))
-                .addValue("rid", DbValues.toStr(DbValues.toUuid(row.get("recurring_rule_id"))))
-                .addValue("uid", DbValues.toStr(userId))
+                .addValue("rid", dbValues.idParam(DbValues.toUuid(row.get("recurring_rule_id"))))
+                .addValue("uid", dbValues.idParam(userId))
         );
         return tx;
     }
@@ -610,7 +615,7 @@ public class LedgerService {
     public void skipOccurrence(UUID userId, UUID occurrenceId) {
         jdbc.update(
             "UPDATE recurring_occurrences SET status = 'SKIPPED' WHERE id = :id AND user_id = :uid AND status = 'PENDING'",
-            new MapSqlParameterSource().addValue("id", DbValues.toStr(occurrenceId)).addValue("uid", DbValues.toStr(userId))
+            new MapSqlParameterSource().addValue("id", dbValues.idParam(occurrenceId)).addValue("uid", dbValues.idParam(userId))
         );
     }
 
@@ -618,7 +623,7 @@ public class LedgerService {
     public List<SavingsGoalDto> listSavingsGoals(UUID userId) {
         return jdbc.query(
             "SELECT * FROM savings_goals WHERE user_id = :uid ORDER BY created_at DESC",
-            Map.of("uid", DbValues.toStr(userId)),
+            Map.of("uid", dbValues.idParam(userId)),
             (rs, i) -> {
                 Date d = rs.getDate("target_date");
                 return new SavingsGoalDto(
@@ -643,13 +648,13 @@ public class LedgerService {
             VALUES (:id, :uid, :name, :target, :current, :date, :done)
             """,
             new MapSqlParameterSource()
-                .addValue("id", DbValues.toStr(id))
-                .addValue("uid", DbValues.toStr(userId))
+                .addValue("id", dbValues.idParam(id))
+                .addValue("uid", dbValues.idParam(userId))
                 .addValue("name", req.name().trim())
                 .addValue("target", req.targetAmount())
                 .addValue("current", req.currentAmount())
                 .addValue("date", req.targetDate() != null ? Date.valueOf(req.targetDate()) : null)
-                .addValue("done", DbValues.toBoolInt(done))
+                .addValue("done", dbValues.boolParam(done))
         );
         return new SavingsGoalDto(id, req.name().trim(), req.targetAmount(), req.currentAmount(), req.targetDate(), done);
     }
@@ -669,9 +674,9 @@ public class LedgerService {
                 .addValue("target", req.targetAmount())
                 .addValue("current", req.currentAmount())
                 .addValue("date", req.targetDate() != null ? Date.valueOf(req.targetDate()) : null)
-                .addValue("done", DbValues.toBoolInt(done))
-                .addValue("id", DbValues.toStr(id))
-                .addValue("uid", DbValues.toStr(userId))
+                .addValue("done", dbValues.boolParam(done))
+                .addValue("id", dbValues.idParam(id))
+                .addValue("uid", dbValues.idParam(userId))
         );
         if (updated == 0) throw new ApiException(HttpStatus.NOT_FOUND, "SAVINGS_NOT_FOUND", "저축 목표를 찾을 수 없습니다.");
         return new SavingsGoalDto(id, req.name().trim(), req.targetAmount(), req.currentAmount(), req.targetDate(), done);
@@ -679,7 +684,7 @@ public class LedgerService {
 
     @Transactional
     public void deleteSavingsGoal(UUID userId, UUID id) {
-        jdbc.update("DELETE FROM savings_goals WHERE id = :id AND user_id = :uid", Map.of("id", DbValues.toStr(id), "uid", DbValues.toStr(userId)));
+        jdbc.update("DELETE FROM savings_goals WHERE id = :id AND user_id = :uid", Map.of("id", dbValues.idParam(id), "uid", dbValues.idParam(userId)));
     }
 
     // ---- Dashboard & Statistics ----
@@ -697,17 +702,17 @@ public class LedgerService {
 
         Integer connected = jdbc.queryForObject(
             "SELECT COUNT(*) FROM bank_connections WHERE user_id = :uid AND status = 'CONNECTED'",
-            Map.of("uid", DbValues.toStr(userId)),
+            Map.of("uid", dbValues.idParam(userId)),
             Integer.class
         );
         Integer issues = jdbc.queryForObject(
             "SELECT COUNT(*) FROM bank_connections WHERE user_id = :uid AND status IN ('EXPIRED', 'ERROR')",
-            Map.of("uid", DbValues.toStr(userId)),
+            Map.of("uid", dbValues.idParam(userId)),
             Integer.class
         );
         List<Instant> lastSyncs = jdbc.query(
             "SELECT MAX(last_synced_at) AS ts FROM bank_connections WHERE user_id = :uid",
-            Map.of("uid", DbValues.toStr(userId)),
+            Map.of("uid", dbValues.idParam(userId)),
             (rs, i) -> DbValues.getInstant(rs, "ts")
         );
         Instant lastSync = lastSyncs.isEmpty() ? null : lastSyncs.get(0);
@@ -826,7 +831,7 @@ public class LedgerService {
     private void ensureAccountOwned(UUID userId, UUID accountId) {
         Integer count = jdbc.queryForObject(
             "SELECT COUNT(*) FROM accounts WHERE id = :id AND user_id = :uid",
-            Map.of("id", DbValues.toStr(accountId), "uid", DbValues.toStr(userId)),
+            Map.of("id", dbValues.idParam(accountId), "uid", dbValues.idParam(userId)),
             Integer.class
         );
         if (count == null || count == 0) {
@@ -837,7 +842,7 @@ public class LedgerService {
     private void ensureCategoryOwned(UUID userId, UUID categoryId) {
         Integer count = jdbc.queryForObject(
             "SELECT COUNT(*) FROM categories WHERE id = :id AND user_id = :uid",
-            Map.of("id", DbValues.toStr(categoryId), "uid", DbValues.toStr(userId)),
+            Map.of("id", dbValues.idParam(categoryId), "uid", dbValues.idParam(userId)),
             Integer.class
         );
         if (count == null || count == 0) {
