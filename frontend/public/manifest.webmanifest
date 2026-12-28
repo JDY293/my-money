@@ -1,0 +1,32 @@
+{
+  "name": "MY-MONEY",
+  "short_name": "MY-MONEY",
+  "description": "MY-MONEY — 현대적인 개인 자산 관리 및 가계부 서비스",
+  "lang": "ko",
+  "start_url": "/my-money/",
+  "scope": "/my-money/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#F7F9F8",
+  "theme_color": "#0F8A5F",
+  "icons": [
+    {
+      "src": "/my-money/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/my-money/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/my-money/icons/icon-512-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
