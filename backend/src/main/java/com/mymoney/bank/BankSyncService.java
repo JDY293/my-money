@@ -2,15 +2,21 @@ package com.mymoney.bank;
 
 import com.mymoney.bank.BankDtos.BankCatalogItemDto;
 import com.mymoney.bank.BankDtos.BankConnectionDto;
+import com.mymoney.bank.BankDtos.ExternalTransactionDto;
 import com.mymoney.bank.BankDtos.SyncLogDto;
 import com.mymoney.common.ApiException;
+import com.mymoney.common.DbValues;
 import com.mymoney.config.AppProperties;
+import com.mymoney.config.JwtService;
+import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -19,22 +25,35 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class BankSyncService {
+    private static final Set<String> VALID_TX_STATUSES = Set.of("NORMAL", "CANCELED", "CORRECTED");
+    private static final Set<String> VALID_TX_TYPES = Set.of("INCOME", "EXPENSE", "TRANSFER");
+
+    public record SyncIngestResult(int inserted, int skippedDuplicates) {}
+
     private final NamedParameterJdbcTemplate jdbc;
     private final AppProperties properties;
     private final List<BankProviderAdapter> adapters;
+    private final TokenCryptoService tokenCrypto;
+    private final TransactionCategorizer categorizer;
+    private final Set<UUID> runningConnections = ConcurrentHashMap.newKeySet();
 
     public BankSyncService(
         NamedParameterJdbcTemplate jdbc,
         AppProperties properties,
-        List<BankProviderAdapter> adapters
+        List<BankProviderAdapter> adapters,
+        TokenCryptoService tokenCrypto,
+        TransactionCategorizer categorizer
     ) {
         this.jdbc = jdbc;
         this.properties = properties;
         this.adapters = adapters;
+        this.tokenCrypto = tokenCrypto;
+        this.categorizer = categorizer;
     }
 
     public List<BankCatalogItemDto> listCatalog(UUID userIdOrNull) {
         List<BankConnectionDto> conns = userIdOrNull != null ? listConnections(userIdOrNull) : List.of();
+        boolean hasRealAdapter = adapters.stream().anyMatch(a -> !a.isMock());
         return BankCatalog.ALL.stream().map(b -> {
             BankConnectionDto conn = conns.stream().filter(c -> c.bankCode().equals(b.code())).findFirst().orElse(null);
             if (conn != null) {
@@ -42,6 +61,14 @@ public class BankSyncService {
                     b.code(), b.name(), b.shortLabel(), b.brandColor(),
                     conn.status(), conn.connectedAccountCount(), conn.id(), conn.lastSyncedAt(),
                     conn.isMock() ? "테스트 연동 (Mock)" : "연동됨"
+                );
+            }
+            if (hasRealAdapter) {
+                boolean isTestbed = adapters.stream().anyMatch(a -> !a.isMock() && a.isTestbed());
+                return new BankCatalogItemDto(
+                    b.code(), b.name(), b.shortLabel(), b.brandColor(),
+                    isTestbed ? "MOCK_READY" : "NOT_CONNECTED", 0, null, null,
+                    isTestbed ? "오픈뱅킹 테스트베드 (운영 승인 별도 필요)" : "연동 가능"
                 );
             }
             String status = properties.bank().mockEnabled() ? "MOCK_READY" : "PREPARING";
@@ -52,6 +79,52 @@ public class BankSyncService {
         }).toList();
     }
 
+    public String buildOAuthAuthorizeUrl(UUID userId, String bankCode) {
+        BankProviderAdapter adapter = adapters.stream()
+            .filter(a -> !a.isMock() && a.supports(bankCode))
+            .findFirst()
+            .orElseThrow(() -> new ApiException(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "BANK_API_NOT_APPROVED",
+                "실제 금융기관 OAuth API 이용 승인 및 Client 설정이 완료되지 않았습니다."
+            ));
+        String state = JwtService.generateOpaqueToken();
+        return adapter.buildAuthorizationUrl(userId, bankCode, state);
+    }
+
+    public TransactionCategorizer.Classification previewCategory(String txType, String counterparty, String memo) {
+        return categorizer.classify(txType, counterparty, memo);
+    }
+
+    /**
+     * 외부 거래 ID가 없는 API를 위한 보조 중복 식별 해시 (SHA-256).
+     * 날짜+금액만으로 중복 처리하지 않고 기관, 계좌, 일시, 금액, 유형, 거래처, 잔액을 조합한다.
+     */
+    public static String buildFallbackTxHash(
+        String bankCode,
+        String accountKey,
+        String dateTime,
+        long amount,
+        String txType,
+        String counterparty,
+        Long balanceAfter
+    ) {
+        String raw = String.join("|",
+            nullToEmpty(bankCode),
+            nullToEmpty(accountKey),
+            nullToEmpty(dateTime),
+            String.valueOf(amount),
+            nullToEmpty(txType),
+            nullToEmpty(counterparty),
+            balanceAfter == null ? "" : String.valueOf(balanceAfter)
+        );
+        return JwtService.sha256Hex(raw);
+    }
+
+    private static String nullToEmpty(String s) {
+        return s == null ? "" : s.trim();
+    }
+
     public List<BankConnectionDto> listConnections(UUID userId) {
         return jdbc.query(
             """
@@ -60,24 +133,43 @@ public class BankSyncService {
             WHERE bc.user_id = :uid
             ORDER BY bc.created_at DESC
             """,
-            Map.of("uid", userId),
+            Map.of("uid", DbValues.toStr(userId)),
             (rs, i) -> {
                 Timestamp syncTs = rs.getTimestamp("last_synced_at");
                 return new BankConnectionDto(
-                    rs.getObject("id", UUID.class),
+                    DbValues.getUuid(rs, "id"),
                     rs.getString("bank_code"),
                     rs.getString("bank_name"),
                     rs.getString("status"),
-                    rs.getBoolean("auto_sync_enabled"),
+                    DbValues.getBool(rs, "auto_sync_enabled"),
                     rs.getInt("acc_count"),
-                    syncTs != null ? syncTs.toInstant() : null,
+                    syncTs != null ? syncTs.toInstant() : DbValues.getInstant(rs, "last_synced_at"),
                     rs.getString("last_sync_status"),
                     rs.getInt("last_inserted_count"),
                     rs.getInt("last_skipped_dup_count"),
                     rs.getString("failure_reason"),
-                    rs.getBoolean("is_mock")
+                    DbValues.getBool(rs, "is_mock")
                 );
             }
+        );
+    }
+
+    @Transactional
+    public void storeEncryptedTokens(UUID userId, UUID connectionId, String accessToken, String refreshToken, Instant expiresAt, String scope) {
+        jdbc.update(
+            """
+            UPDATE bank_connections
+            SET access_token_enc = :at, refresh_token_enc = :rt, token_expires_at = :exp,
+                consent_scope = :scope, updated_at = CURRENT_TIMESTAMP
+            WHERE id = :id AND user_id = :uid
+            """,
+            new MapSqlParameterSource()
+                .addValue("at", tokenCrypto.encrypt(accessToken))
+                .addValue("rt", tokenCrypto.encrypt(refreshToken))
+                .addValue("exp", expiresAt != null ? Timestamp.from(expiresAt) : null)
+                .addValue("scope", scope)
+                .addValue("id", DbValues.toStr(connectionId))
+                .addValue("uid", DbValues.toStr(userId))
         );
     }
 
@@ -94,11 +186,11 @@ public class BankSyncService {
         jdbc.update(
             """
             INSERT INTO bank_connections (id, user_id, provider_code, bank_code, bank_name, status, auto_sync_enabled, is_mock)
-            VALUES (:id, :uid, 'MOCK_DEV_PROVIDER', :code, :name, 'CONNECTED', FALSE, TRUE)
+            VALUES (:id, :uid, 'MOCK_DEV_PROVIDER', :code, :name, 'CONNECTED', 0, 1)
             """,
             new MapSqlParameterSource()
-                .addValue("id", id)
-                .addValue("uid", userId)
+                .addValue("id", DbValues.toStr(id))
+                .addValue("uid", DbValues.toStr(userId))
                 .addValue("code", bank.code())
                 .addValue("name", bank.name())
         );
@@ -109,7 +201,10 @@ public class BankSyncService {
     public BankConnectionDto setAutoSync(UUID userId, UUID connectionId, boolean enabled) {
         int updated = jdbc.update(
             "UPDATE bank_connections SET auto_sync_enabled = :enabled, updated_at = CURRENT_TIMESTAMP WHERE id = :id AND user_id = :uid",
-            new MapSqlParameterSource().addValue("enabled", enabled).addValue("id", connectionId).addValue("uid", userId)
+            new MapSqlParameterSource()
+                .addValue("enabled", DbValues.toBoolInt(enabled))
+                .addValue("id", DbValues.toStr(connectionId))
+                .addValue("uid", DbValues.toStr(userId))
         );
         if (updated == 0) throw new ApiException(HttpStatus.NOT_FOUND, "CONNECTION_NOT_FOUND", "연결 정보를 찾을 수 없습니다.");
         return listConnections(userId).stream().filter(c -> c.id().equals(connectionId)).findFirst().orElseThrow();
@@ -117,105 +212,415 @@ public class BankSyncService {
 
     @Transactional
     public void disconnect(UUID userId, UUID connectionId) {
-        jdbc.update("DELETE FROM bank_connections WHERE id = :id AND user_id = :uid", Map.of("id", connectionId, "uid", userId));
+        List<Map<String, Object>> rows = jdbc.queryForList(
+            "SELECT bank_code, access_token_enc, external_user_seq_no FROM bank_connections WHERE id = :id AND user_id = :uid",
+            Map.of("id", DbValues.toStr(connectionId), "uid", DbValues.toStr(userId))
+        );
+        if (!rows.isEmpty()) {
+            Map<String, Object> r = rows.get(0);
+            String bankCode = (String) r.get("bank_code");
+            String encToken = (String) r.get("access_token_enc");
+            String seqNo = (String) r.get("external_user_seq_no");
+            if (encToken != null && !encToken.isBlank()) {
+                try {
+                    adapters.stream()
+                        .filter(a -> !a.isMock() && a.supports(bankCode))
+                        .findFirst()
+                        .ifPresent(a -> a.revokeConnection(tokenCrypto.decrypt(encToken), seqNo));
+                } catch (Exception ex) {
+                    // Remote revoke failure is separated from local token cleanup; never log token values
+                    jdbc.update(
+                        "UPDATE bank_connections SET failure_reason = :reason, updated_at = CURRENT_TIMESTAMP WHERE id = :id AND user_id = :uid",
+                        new MapSqlParameterSource()
+                            .addValue("reason", "원격 연결 해제 실패(로컬 토큰 폐기 진행): " + ex.getClass().getSimpleName())
+                            .addValue("id", DbValues.toStr(connectionId))
+                            .addValue("uid", DbValues.toStr(userId))
+                    );
+                }
+            }
+            // Always clear encrypted tokens locally before removing the connection record
+            jdbc.update(
+                "UPDATE bank_connections SET access_token_enc = NULL, refresh_token_enc = NULL WHERE id = :id AND user_id = :uid",
+                Map.of("id", DbValues.toStr(connectionId), "uid", DbValues.toStr(userId))
+            );
+        }
+        jdbc.update(
+            "DELETE FROM bank_connections WHERE id = :id AND user_id = :uid",
+            Map.of("id", DbValues.toStr(connectionId), "uid", DbValues.toStr(userId))
+        );
     }
 
     @Transactional
     public SyncLogDto runManualSync(UUID userId, UUID connectionId) {
-        BankConnectionDto conn = listConnections(userId).stream()
-            .filter(c -> c.id().equals(connectionId))
-            .findFirst()
-            .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "CONNECTION_NOT_FOUND", "연결 정보를 찾을 수 없습니다."));
+        if (!runningConnections.add(connectionId)) {
+            throw new ApiException(HttpStatus.CONFLICT, "SYNC_ALREADY_RUNNING", "해당 계좌의 동기화가 이미 진행 중입니다.");
+        }
+        try {
+            BankConnectionDto conn = listConnections(userId).stream()
+                .filter(c -> c.id().equals(connectionId))
+                .findFirst()
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "CONNECTION_NOT_FOUND", "연결 정보를 찾을 수 없습니다."));
 
-        Instant started = Instant.now();
-        UUID jobId = UUID.randomUUID();
-        jdbc.update(
-            """
-            INSERT INTO sync_jobs (id, user_id, bank_connection_id, trigger_type, status, started_at)
-            VALUES (:id, :uid, :cid, 'MANUAL', 'RUNNING', :started)
-            """,
-            new MapSqlParameterSource()
-                .addValue("id", jobId)
-                .addValue("uid", userId)
-                .addValue("cid", connectionId)
-                .addValue("started", Timestamp.from(started))
+            Instant started = Instant.now();
+            UUID jobId = UUID.randomUUID();
+            jdbc.update(
+                """
+                INSERT INTO sync_jobs (id, user_id, bank_connection_id, trigger_type, status, started_at)
+                VALUES (:id, :uid, :cid, 'MANUAL', 'RUNNING', :started)
+                """,
+                new MapSqlParameterSource()
+                    .addValue("id", DbValues.toStr(jobId))
+                    .addValue("uid", DbValues.toStr(userId))
+                    .addValue("cid", DbValues.toStr(connectionId))
+                    .addValue("started", Timestamp.from(started))
+            );
+
+            BankProviderAdapter adapter = adapters.stream()
+                .filter(a -> a.supports(conn.bankCode()))
+                .findFirst()
+                .orElse(null);
+
+            String status;
+            int fetched = 0;
+            int inserted = 0;
+            int skipped = 0;
+            String errorMessage = null;
+            boolean isMock = adapter != null && adapter.isMock();
+
+            if (adapter == null) {
+                status = "FAILED";
+                errorMessage = "금융 API Provider가 아직 구성되지 않았습니다.";
+            } else if ("EXPIRED".equals(conn.status())) {
+                status = "FAILED";
+                errorMessage = "인증 만료로 동기화할 수 없습니다. 재연결을 진행해 주세요.";
+            } else {
+                var rows = adapter.fetchTransactions(userId, conn.bankCode(), LocalDate.now().minusDays(3), LocalDate.now());
+                fetched = rows.size();
+                if (!rows.isEmpty()) {
+                    SyncIngestResult ingest = ingestExternalTransactions(userId, connectionId, conn.bankCode(), rows);
+                    inserted = ingest.inserted();
+                    skipped = ingest.skippedDuplicates();
+                }
+                status = "SUCCESS";
+            }
+
+            Instant finished = Instant.now();
+            UUID logId = UUID.randomUUID();
+            jdbc.update(
+                "UPDATE sync_jobs SET status = :st, finished_at = :fin WHERE id = :id",
+                new MapSqlParameterSource()
+                    .addValue("st", "FAILED".equals(status) ? "FAILED" : "COMPLETED")
+                    .addValue("fin", Timestamp.from(finished))
+                    .addValue("id", DbValues.toStr(jobId))
+            );
+            jdbc.update(
+                """
+                INSERT INTO sync_logs (
+                    id, user_id, bank_connection_id, sync_job_id, trigger_type, status,
+                    fetched_count, inserted_count, skipped_duplicate_count, error_message, is_mock, started_at, finished_at
+                ) VALUES (
+                    :id, :uid, :cid, :jid, 'MANUAL', :st, :fetched, :inserted, :skipped, :err, :mock, :started, :fin
+                )
+                """,
+                new MapSqlParameterSource()
+                    .addValue("id", DbValues.toStr(logId))
+                    .addValue("uid", DbValues.toStr(userId))
+                    .addValue("cid", DbValues.toStr(connectionId))
+                    .addValue("jid", DbValues.toStr(jobId))
+                    .addValue("st", status)
+                    .addValue("fetched", fetched)
+                    .addValue("inserted", inserted)
+                    .addValue("skipped", skipped)
+                    .addValue("err", errorMessage)
+                    .addValue("mock", DbValues.toBoolInt(isMock))
+                    .addValue("started", Timestamp.from(started))
+                    .addValue("fin", Timestamp.from(finished))
+            );
+            jdbc.update(
+                """
+                UPDATE bank_connections
+                SET last_synced_at = :fin, last_sync_status = :st,
+                    last_inserted_count = :ins, last_skipped_dup_count = :skip,
+                    failure_reason = :err, updated_at = CURRENT_TIMESTAMP
+                WHERE id = :cid AND user_id = :uid
+                """,
+                new MapSqlParameterSource()
+                    .addValue("fin", Timestamp.from(finished))
+                    .addValue("st", status)
+                    .addValue("ins", inserted)
+                    .addValue("skip", skipped)
+                    .addValue("err", errorMessage)
+                    .addValue("cid", DbValues.toStr(connectionId))
+                    .addValue("uid", DbValues.toStr(userId))
+            );
+
+            return new SyncLogDto(logId, connectionId, conn.bankName(), "MANUAL", status, fetched, inserted, skipped, errorMessage, started, finished, isMock);
+        } finally {
+            runningConnections.remove(connectionId);
+        }
+    }
+
+    /**
+     * 금융기관 Provider Adapter에서 수집된 외부 거래내역을 검증 후 DB에 반영한다.
+     * - 일반 수동 거래 생성 API(POST /api/transactions)와 분리되어 있으며,
+     *   NORMAL / CANCELED / CORRECTED 상태 및 original_tx_id 관계는 이 경로에서만 저장한다.
+     * - 동일 사용자의 기존 거래만 원거래로 참조할 수 있으며 자기 자신 참조 및 타 사용자 참조를 차단한다.
+     * - 중복 재수집 시 중복 저장을 방지하고 USER 수정 카테고리 및 기존 원거래 관계를 보존한다.
+     */
+    @Transactional
+    public SyncIngestResult ingestExternalTransactions(
+        UUID userId,
+        UUID connectionId,
+        String bankCode,
+        List<ExternalTransactionDto> rows
+    ) {
+        if (rows == null || rows.isEmpty()) {
+            return new SyncIngestResult(0, 0);
+        }
+        // Verify connection belongs to this user
+        Integer connExists = jdbc.queryForObject(
+            "SELECT COUNT(*) FROM bank_connections WHERE id = :cid AND user_id = :uid",
+            Map.of("cid", DbValues.toStr(connectionId), "uid", DbValues.toStr(userId)),
+            Integer.class
         );
-
-        BankProviderAdapter adapter = adapters.stream()
-            .filter(a -> a.supports(conn.bankCode()))
-            .findFirst()
-            .orElse(null);
-
-        String status;
-        int fetched = 0;
-        int inserted = 0;
-        int skipped = 0;
-        String errorMessage = null;
-        boolean isMock = adapter != null && adapter.isMock();
-
-        if (adapter == null) {
-            status = "FAILED";
-            errorMessage = "금융 API Provider가 아직 구성되지 않았습니다.";
-        } else if ("EXPIRED".equals(conn.status())) {
-            status = "FAILED";
-            errorMessage = "인증 만료로 동기화할 수 없습니다. 재연결을 진행해 주세요.";
-        } else {
-            var rows = adapter.fetchTransactions(userId, conn.bankCode(), LocalDate.now().minusDays(3), LocalDate.now());
-            fetched = rows.size();
-            status = "SUCCESS";
+        if (connExists == null || connExists == 0) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "CONNECTION_NOT_FOUND", "연결 정보를 찾을 수 없습니다.");
         }
 
-        Instant finished = Instant.now();
-        UUID logId = UUID.randomUUID();
-        jdbc.update(
-            "UPDATE sync_jobs SET status = :st, finished_at = :fin WHERE id = :id",
-            new MapSqlParameterSource()
-                .addValue("st", "FAILED".equals(status) ? "FAILED" : "COMPLETED")
-                .addValue("fin", Timestamp.from(finished))
-                .addValue("id", jobId)
-        );
-        jdbc.update(
-            """
-            INSERT INTO sync_logs (
-                id, user_id, bank_connection_id, sync_job_id, trigger_type, status,
-                fetched_count, inserted_count, skipped_duplicate_count, error_message, is_mock, started_at, finished_at
-            ) VALUES (
-                :id, :uid, :cid, :jid, 'MANUAL', :st, :fetched, :inserted, :skipped, :err, :mock, :started, :fin
-            )
-            """,
-            new MapSqlParameterSource()
-                .addValue("id", logId)
-                .addValue("uid", userId)
-                .addValue("cid", connectionId)
-                .addValue("jid", jobId)
-                .addValue("st", status)
-                .addValue("fetched", fetched)
-                .addValue("inserted", inserted)
-                .addValue("skipped", skipped)
-                .addValue("err", errorMessage)
-                .addValue("mock", isMock)
-                .addValue("started", Timestamp.from(started))
-                .addValue("fin", Timestamp.from(finished))
-        );
-        jdbc.update(
-            """
-            UPDATE bank_connections
-            SET last_synced_at = :fin, last_sync_status = :st,
-                last_inserted_count = :ins, last_skipped_dup_count = :skip,
-                failure_reason = :err, updated_at = CURRENT_TIMESTAMP
-            WHERE id = :cid AND user_id = :uid
-            """,
-            new MapSqlParameterSource()
-                .addValue("fin", Timestamp.from(finished))
-                .addValue("st", status)
-                .addValue("ins", inserted)
-                .addValue("skip", skipped)
-                .addValue("err", errorMessage)
-                .addValue("cid", connectionId)
-                .addValue("uid", userId)
-        );
+        int inserted = 0;
+        int skipped = 0;
 
-        return new SyncLogDto(logId, connectionId, conn.bankName(), "MANUAL", status, fetched, inserted, skipped, errorMessage, started, finished, isMock);
+        for (ExternalTransactionDto dto : rows) {
+            if (dto == null || dto.txDate() == null) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_EXTERNAL_TX", "외부 거래 날짜가 누락되었습니다.");
+            }
+            if (dto.amount() <= 0) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_AMOUNT", "거래 금액은 0보다 커야 합니다.");
+            }
+            String txType = dto.txType() == null ? "" : dto.txType().trim().toUpperCase();
+            if (!VALID_TX_TYPES.contains(txType)) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_TX_TYPE", "지원하지 않는 거래 유형입니다: " + txType);
+            }
+            String txStatus = (dto.txStatus() == null || dto.txStatus().isBlank())
+                ? "NORMAL"
+                : dto.txStatus().trim().toUpperCase();
+            if (!VALID_TX_STATUSES.contains(txStatus)) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_TX_STATUS", "지원하지 않는 거래 상태입니다: " + txStatus);
+            }
+
+            String counterparty = dto.counterpartyName() != null ? dto.counterpartyName() : dto.title();
+            String fallbackHash = buildFallbackTxHash(
+                bankCode,
+                dto.externalAccountId(),
+                dto.txDate().toString(),
+                dto.amount(),
+                txType,
+                counterparty,
+                dto.balanceAfter()
+            );
+            String externalTxId = (dto.externalTxId() == null || dto.externalTxId().isBlank())
+                ? fallbackHash
+                : dto.externalTxId().trim();
+
+            // Duplicate check 1: external_transaction_map (user + connection + external_tx_id)
+            Integer mapDup = jdbc.queryForObject(
+                """
+                SELECT COUNT(*) FROM external_transaction_map
+                WHERE user_id = :uid AND bank_connection_id = :cid AND external_tx_id = :extId
+                """,
+                Map.of(
+                    "uid", DbValues.toStr(userId),
+                    "cid", DbValues.toStr(connectionId),
+                    "extId", externalTxId
+                ),
+                Integer.class
+            );
+            if (mapDup != null && mapDup > 0) {
+                skipped++;
+                continue;
+            }
+
+            // Duplicate check 2: transactions table (user + BANK_API + external_tx_id/import_hash)
+            Integer txDup = jdbc.queryForObject(
+                """
+                SELECT COUNT(*) FROM transactions
+                WHERE user_id = :uid AND source_type = 'BANK_API'
+                  AND (external_tx_id = :extId OR import_hash = :hash)
+                """,
+                Map.of(
+                    "uid", DbValues.toStr(userId),
+                    "extId", externalTxId,
+                    "hash", fallbackHash
+                ),
+                Integer.class
+            );
+            if (txDup != null && txDup > 0) {
+                skipped++;
+                continue;
+            }
+
+            // Resolve and validate original_tx_id (same user, non-self, must exist)
+            UUID originalTxUuid = null;
+            if (dto.originalExternalTxId() != null && !dto.originalExternalTxId().isBlank()) {
+                String origExtId = dto.originalExternalTxId().trim();
+                if (origExtId.equals(externalTxId)) {
+                    throw new ApiException(HttpStatus.BAD_REQUEST, "SELF_ORIGINAL_TX", "자기 자신을 원거래로 지정할 수 없습니다.");
+                }
+                originalTxUuid = findUserTransactionByExternalId(userId, connectionId, origExtId);
+                if (originalTxUuid == null) {
+                    throw new ApiException(
+                        HttpStatus.BAD_REQUEST,
+                        "ORIGINAL_TX_NOT_FOUND",
+                        "참조할 원거래를 찾을 수 없거나 접근 권한이 없습니다."
+                    );
+                }
+            }
+
+            UUID txId = UUID.randomUUID();
+            if (originalTxUuid != null && originalTxUuid.equals(txId)) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "SELF_ORIGINAL_TX", "자기 자신을 원거래로 지정할 수 없습니다.");
+            }
+
+            UUID accountId = resolveAccountId(userId, connectionId, dto.externalAccountId());
+            TransactionCategorizer.Classification classification = categorizer.classify(txType, counterparty, dto.memo());
+            UUID categoryId = resolveCategoryId(userId, txType, classification.categoryName());
+
+            String title = dto.title() == null ? "" : dto.title();
+            String memo = dto.memo() == null ? "" : dto.memo();
+
+            jdbc.update(
+                """
+                INSERT INTO transactions (
+                    id, user_id, tx_type, amount, tx_date, category_id, account_id,
+                    title, memo, source_type, external_tx_id, import_hash,
+                    tx_status, original_tx_id, category_source, category_confidence,
+                    counterparty_name, balance_after
+                ) VALUES (
+                    :id, :uid, :type, :amount, :txDate, :catId, :accId,
+                    :title, :memo, 'BANK_API', :extId, :hash,
+                    :status, :origTxId, 'AUTO', :confidence,
+                    :counterparty, :balanceAfter
+                )
+                """,
+                new MapSqlParameterSource()
+                    .addValue("id", DbValues.toStr(txId))
+                    .addValue("uid", DbValues.toStr(userId))
+                    .addValue("type", txType)
+                    .addValue("amount", dto.amount())
+                    .addValue("txDate", Date.valueOf(dto.txDate()))
+                    .addValue("catId", DbValues.toStr(categoryId))
+                    .addValue("accId", DbValues.toStr(accountId))
+                    .addValue("title", title)
+                    .addValue("memo", memo)
+                    .addValue("extId", externalTxId)
+                    .addValue("hash", fallbackHash)
+                    .addValue("status", txStatus)
+                    .addValue("origTxId", DbValues.toStr(originalTxUuid))
+                    .addValue("confidence", classification.confidence())
+                    .addValue("counterparty", counterparty)
+                    .addValue("balanceAfter", dto.balanceAfter())
+            );
+
+            jdbc.update(
+                """
+                INSERT INTO external_transaction_map (
+                    id, user_id, bank_connection_id, external_tx_id, transaction_id, raw_payload_hash
+                ) VALUES (
+                    :id, :uid, :cid, :extId, :txId, :hash
+                )
+                """,
+                new MapSqlParameterSource()
+                    .addValue("id", DbValues.toStr(UUID.randomUUID()))
+                    .addValue("uid", DbValues.toStr(userId))
+                    .addValue("cid", DbValues.toStr(connectionId))
+                    .addValue("extId", externalTxId)
+                    .addValue("txId", DbValues.toStr(txId))
+                    .addValue("hash", fallbackHash)
+            );
+            inserted++;
+        }
+
+        return new SyncIngestResult(inserted, skipped);
+    }
+
+    private UUID findUserTransactionByExternalId(UUID userId, UUID connectionId, String externalTxId) {
+        List<String> mapped = jdbc.queryForList(
+            """
+            SELECT m.transaction_id
+            FROM external_transaction_map m
+            JOIN transactions t ON t.id = m.transaction_id
+            WHERE m.user_id = :uid AND m.bank_connection_id = :cid AND m.external_tx_id = :extId
+              AND t.user_id = :uid
+            """,
+            Map.of(
+                "uid", DbValues.toStr(userId),
+                "cid", DbValues.toStr(connectionId),
+                "extId", externalTxId
+            ),
+            String.class
+        );
+        if (!mapped.isEmpty()) {
+            return DbValues.toUuid(mapped.get(0));
+        }
+        List<String> direct = jdbc.queryForList(
+            """
+            SELECT id FROM transactions
+            WHERE user_id = :uid AND source_type = 'BANK_API' AND external_tx_id = :extId
+            """,
+            Map.of("uid", DbValues.toStr(userId), "extId", externalTxId),
+            String.class
+        );
+        return direct.isEmpty() ? null : DbValues.toUuid(direct.get(0));
+    }
+
+    private UUID resolveAccountId(UUID userId, UUID connectionId, String externalAccountId) {
+        if (externalAccountId != null && !externalAccountId.isBlank()) {
+            List<String> matched = jdbc.queryForList(
+                """
+                SELECT id FROM accounts
+                WHERE user_id = :uid AND bank_connection_id = :cid AND external_account_id = :extAccId
+                """,
+                Map.of(
+                    "uid", DbValues.toStr(userId),
+                    "cid", DbValues.toStr(connectionId),
+                    "extAccId", externalAccountId.trim()
+                ),
+                String.class
+            );
+            if (!matched.isEmpty()) {
+                return DbValues.toUuid(matched.get(0));
+            }
+        }
+        List<String> fallback = jdbc.queryForList(
+            """
+            SELECT id FROM accounts
+            WHERE user_id = :uid AND bank_connection_id = :cid
+            ORDER BY created_at ASC
+            """,
+            Map.of("uid", DbValues.toStr(userId), "cid", DbValues.toStr(connectionId)),
+            String.class
+        );
+        return fallback.isEmpty() ? null : DbValues.toUuid(fallback.get(0));
+    }
+
+    private UUID resolveCategoryId(UUID userId, String txType, String categoryName) {
+        if ("TRANSFER".equals(txType)) {
+            return null;
+        }
+        List<String> exact = jdbc.queryForList(
+            "SELECT id FROM categories WHERE user_id = :uid AND tx_type = :type AND name = :name",
+            Map.of("uid", DbValues.toStr(userId), "type", txType, "name", categoryName),
+            String.class
+        );
+        if (!exact.isEmpty()) {
+            return DbValues.toUuid(exact.get(0));
+        }
+        List<String> fallback = jdbc.queryForList(
+            "SELECT id FROM categories WHERE user_id = :uid AND tx_type = :type AND name = '기타'",
+            Map.of("uid", DbValues.toStr(userId), "type", txType),
+            String.class
+        );
+        return fallback.isEmpty() ? null : DbValues.toUuid(fallback.get(0));
     }
 
     public List<SyncLogDto> listLogs(UUID userId, UUID connectionId, String status) {
@@ -227,10 +632,10 @@ public class BankSyncService {
             WHERE l.user_id = :uid
             """
         );
-        MapSqlParameterSource params = new MapSqlParameterSource().addValue("uid", userId);
+        MapSqlParameterSource params = new MapSqlParameterSource().addValue("uid", DbValues.toStr(userId));
         if (connectionId != null) {
             sql.append(" AND l.bank_connection_id = :cid");
-            params.addValue("cid", connectionId);
+            params.addValue("cid", DbValues.toStr(connectionId));
         }
         if (status != null && !status.isBlank() && !"ALL".equals(status)) {
             sql.append(" AND l.status = :st");
@@ -238,8 +643,8 @@ public class BankSyncService {
         }
         sql.append(" ORDER BY l.started_at DESC");
         return jdbc.query(sql.toString(), params, (rs, i) -> new SyncLogDto(
-            rs.getObject("id", UUID.class),
-            rs.getObject("bank_connection_id", UUID.class),
+            DbValues.getUuid(rs, "id"),
+            DbValues.getUuid(rs, "bank_connection_id"),
             rs.getString("bank_name"),
             rs.getString("trigger_type"),
             rs.getString("status"),
@@ -247,9 +652,9 @@ public class BankSyncService {
             rs.getInt("inserted_count"),
             rs.getInt("skipped_duplicate_count"),
             rs.getString("error_message"),
-            rs.getTimestamp("started_at").toInstant(),
-            rs.getTimestamp("finished_at").toInstant(),
-            rs.getBoolean("is_mock")
+            DbValues.getInstant(rs, "started_at"),
+            DbValues.getInstant(rs, "finished_at"),
+            DbValues.getBool(rs, "is_mock")
         ));
     }
 }

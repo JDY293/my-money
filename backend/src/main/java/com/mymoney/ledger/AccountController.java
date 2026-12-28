@@ -3,6 +3,7 @@ package com.mymoney.ledger;
 import com.mymoney.config.AuthenticatedUser;
 import com.mymoney.ledger.LedgerDtos.AccountActiveRequest;
 import com.mymoney.ledger.LedgerDtos.AccountDto;
+import com.mymoney.ledger.LedgerDtos.AccountHiddenRequest;
 import com.mymoney.ledger.LedgerDtos.AccountUpsertRequest;
 import jakarta.validation.Valid;
 import java.util.List;
@@ -55,5 +56,14 @@ public class AccountController {
         @RequestBody AccountActiveRequest req
     ) {
         return ledger.setAccountActive(user.id(), id, req.isActive());
+    }
+
+    @PatchMapping("/{id}/hidden")
+    public AccountDto setHidden(
+        @AuthenticationPrincipal AuthenticatedUser user,
+        @PathVariable UUID id,
+        @RequestBody AccountHiddenRequest req
+    ) {
+        return ledger.setAccountHidden(user.id(), id, req.isHidden());
     }
 }

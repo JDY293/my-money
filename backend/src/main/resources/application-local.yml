@@ -1,0 +1,32 @@
+# Local Windows profile (Oracle Database 26ai Free / FREEPDB1)
+spring:
+  datasource:
+    url: ${ORACLE_DB_URL:jdbc:oracle:thin:@//localhost:1521/FREEPDB1}
+    username: ${ORACLE_DB_USERNAME:MY_MONEY_APP}
+    password: ${ORACLE_DB_PASSWORD}
+    driver-class-name: oracle.jdbc.OracleDriver
+    hikari:
+      maximum-pool-size: 5
+      minimum-idle: 1
+      idle-timeout: 60000
+      connection-timeout: 15000
+  flyway:
+    enabled: true
+    locations: classpath:db/migration/oracle
+    clean-disabled: true
+    validate-on-migrate: true
+
+app:
+  jwt:
+    secret: ${JWT_SECRET:dev-only-insecure-secret-change-in-production-32bytes-min}
+    access-expiration-seconds: ${JWT_ACCESS_EXP_SECONDS:900}
+    refresh-expiration-seconds: ${JWT_REFRESH_EXP_SECONDS:1209600}
+  cookie:
+    secure: false
+    same-site: Lax
+  cors:
+    allowed-origins: http://localhost:5173
+  bank:
+    mock-enabled: true
+  email:
+    provider-configured: false

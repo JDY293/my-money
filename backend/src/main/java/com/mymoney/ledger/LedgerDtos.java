@@ -18,6 +18,7 @@ public final class LedgerDtos {
         long initialBalance,
         long balance,
         boolean isActive,
+        boolean isHidden,
         UUID bankConnectionId,
         String bankName,
         String maskedAccountNumber,
@@ -32,6 +33,8 @@ public final class LedgerDtos {
     ) {}
 
     public record AccountActiveRequest(boolean isActive) {}
+
+    public record AccountHiddenRequest(boolean isHidden) {}
 
     public record CategoryDto(
         UUID id,
@@ -68,6 +71,10 @@ public final class LedgerDtos {
         String sourceType,
         String externalTxId,
         String importHash,
+        String txStatus,
+        UUID originalTxId,
+        String categorySource,
+        int categoryConfidence,
         Instant createdAt,
         Instant updatedAt
     ) {}

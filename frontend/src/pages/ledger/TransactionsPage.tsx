@@ -119,6 +119,18 @@ export const TransactionsPage: React.FC = () => {
     return <Badge variant="neutral">수동</Badge>;
   };
 
+  const categorySourceBadge = (tx: Transaction) => {
+    if (tx.txType === 'TRANSFER') return null;
+    if (tx.categorySource === 'AUTO') return <Badge variant="info">자동 분류</Badge>;
+    return <Badge variant="neutral">직접 수정</Badge>;
+  };
+
+  const txStatusBadge = (status?: Transaction['txStatus']) => {
+    if (status === 'CANCELED') return <Badge variant="danger">취소</Badge>;
+    if (status === 'CORRECTED') return <Badge variant="warning">정정</Badge>;
+    return null;
+  };
+
   const filterFormBody = (
     <div className="stack-sm">
       <div className="field">
@@ -298,10 +310,18 @@ export const TransactionsPage: React.FC = () => {
                       {tx.txType === 'INCOME' ? '수입' : tx.txType === 'EXPENSE' ? '지출' : '이체'}
                     </td>
                     <td>
-                      <div className="font-semibold">{tx.title || '-'}</div>
+                      <div className="row" style={{ gap: 6 }}>
+                        <span className="font-semibold">{tx.title || '-'}</span>
+                        {txStatusBadge(tx.txStatus)}
+                      </div>
                       {tx.memo && <div className="text-muted" style={{ fontSize: 12 }}>{tx.memo}</div>}
                     </td>
-                    <td>{tx.txType === 'TRANSFER' ? '-' : catMap[tx.categoryId ?? '']?.name ?? '미분류'}</td>
+                    <td>
+                      <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                        <span>{tx.txType === 'TRANSFER' ? '-' : catMap[tx.categoryId ?? '']?.name ?? '미분류'}</span>
+                        {categorySourceBadge(tx)}
+                      </div>
+                    </td>
                     <td>
                       {tx.txType === 'TRANSFER'
                         ? `${accMap[tx.fromAccountId ?? '']?.name ?? '삭제됨'} → ${accMap[tx.toAccountId ?? '']?.name ?? '삭제됨'}`
@@ -310,8 +330,15 @@ export const TransactionsPage: React.FC = () => {
                     <td>{sourceLabel(tx.sourceType)}</td>
                     <td
                       className={`text-right font-bold tabular-nums ${
-                        tx.txType === 'INCOME' ? 'text-income' : tx.txType === 'EXPENSE' ? 'text-expense' : 'text-transfer'
+                        tx.txStatus === 'CANCELED'
+                          ? 'text-muted'
+                          : tx.txType === 'INCOME'
+                          ? 'text-income'
+                          : tx.txType === 'EXPENSE'
+                          ? 'text-expense'
+                          : 'text-transfer'
                       }`}
+                      style={tx.txStatus === 'CANCELED' ? { textDecoration: 'line-through' } : undefined}
                     >
                       {formatSignedKRW(tx.amount, tx.txType)}
                     </td>
@@ -384,6 +411,11 @@ export const TransactionsPage: React.FC = () => {
               <div className="kv-row"><span className="text-muted">거래 내용</span><strong>{selectedTx.title || '-'}</strong></div>
               <div className="kv-row"><span className="text-muted">카테고리</span><strong>{selectedTx.txType === 'TRANSFER' ? '-' : catMap[selectedTx.categoryId ?? '']?.name ?? '미분류'}</strong></div>
               <div className="kv-row"><span className="text-muted">출처</span>{sourceLabel(selectedTx.sourceType)}</div>
+              <div className="kv-row"><span className="text-muted">분류 방식</span>{categorySourceBadge(selectedTx) ?? <span>-</span>}</div>
+              <div className="kv-row"><span className="text-muted">거래 상태</span>{txStatusBadge(selectedTx.txStatus) ?? <Badge variant="success">정상</Badge>}</div>
+              {selectedTx.originalTxId && (
+                <div className="kv-row"><span className="text-muted">원거래 ID</span><span className="tabular-nums" style={{ fontSize: 12 }}>{selectedTx.originalTxId}</span></div>
+              )}
               <div className="kv-row"><span className="text-muted">메모</span><span>{selectedTx.memo || '-'}</span></div>
             </div>
             <div className="row" style={{ marginTop: 'auto' }}>

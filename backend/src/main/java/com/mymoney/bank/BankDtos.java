@@ -55,6 +55,22 @@ public final class BankDtos {
         String txType,
         long amount,
         String title,
-        String memo
-    ) {}
+        String memo,
+        String txStatus,
+        String originalExternalTxId,
+        String counterpartyName,
+        Long balanceAfter,
+        String externalAccountId
+    ) {
+        public ExternalTransactionDto(
+            String externalTxId,
+            LocalDate txDate,
+            String txType,
+            long amount,
+            String title,
+            String memo
+        ) {
+            this(externalTxId, txDate, txType, amount, title, memo, "NORMAL", null, title, null, null);
+        }
+    }
 }

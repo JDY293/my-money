@@ -19,6 +19,7 @@ export interface RawAccount {
   accountType: string;
   initialBalance: number;
   isActive: boolean;
+  isHidden?: boolean;
   bankConnectionId: string | null;
   bankName: string | null;
   maskedAccountNumber: string | null;

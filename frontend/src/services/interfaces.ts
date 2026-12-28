@@ -65,6 +65,7 @@ export interface AccountService {
   create(input: { name: string; accountType: string; initialBalance: number }): Promise<Account>;
   update(id: string, input: { name: string; accountType: string; initialBalance: number }): Promise<Account>;
   setActive(id: string, isActive: boolean): Promise<Account>;
+  setHidden(id: string, isHidden: boolean): Promise<Account>;
 }
 
 export interface CategoryService {

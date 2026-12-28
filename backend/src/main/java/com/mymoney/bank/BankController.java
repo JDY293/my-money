@@ -25,6 +25,14 @@ public class BankController {
         return service.listCatalog(user != null ? user.id() : null);
     }
 
+    @GetMapping("/api/banks/oauth/{bankCode}/authorize")
+    public Map<String, String> authorizeUrl(
+        @AuthenticationPrincipal AuthenticatedUser user,
+        @PathVariable String bankCode
+    ) {
+        return Map.of("authorizeUrl", service.buildOAuthAuthorizeUrl(user.id(), bankCode));
+    }
+
     @GetMapping("/api/bank-connections")
     public List<BankConnectionDto> connections(@AuthenticationPrincipal AuthenticatedUser user) {
         return service.listConnections(user.id());

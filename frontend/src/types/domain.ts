@@ -49,6 +49,7 @@ export interface Account {
   initialBalance: number;
   balance: number;
   isActive: boolean;
+  isHidden?: boolean;
   bankConnectionId: string | null;
   bankName: string | null;
   maskedAccountNumber: string | null;
@@ -80,6 +81,10 @@ export interface Transaction {
   sourceType: SourceType;
   externalTxId: string | null;
   importHash: string | null;
+  txStatus?: 'NORMAL' | 'CANCELED' | 'CORRECTED';
+  originalTxId?: string | null;
+  categorySource?: 'AUTO' | 'USER';
+  categoryConfidence?: number;
   createdAt: string;
   updatedAt: string;
 }

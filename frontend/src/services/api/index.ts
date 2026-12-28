@@ -186,6 +186,8 @@ export function createApiServices(): ServiceContainer {
       update: (id, input) => apiRequest<Account>(`/accounts/${id}`, { method: 'PUT', body: JSON.stringify(input) }),
       setActive: (id, isActive) =>
         apiRequest<Account>(`/accounts/${id}/active`, { method: 'PATCH', body: JSON.stringify({ isActive }) }),
+      setHidden: (id, isHidden) =>
+        apiRequest<Account>(`/accounts/${id}/hidden`, { method: 'PATCH', body: JSON.stringify({ isHidden }) }),
     },
     categories: {
       list: () => apiRequest<Category[]>('/categories'),

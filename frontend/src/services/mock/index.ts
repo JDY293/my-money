@@ -451,6 +451,12 @@ export function createMockServices(): ServiceContainer {
         acc.isActive = isActive;
         return computeBalances().find((a) => a.id === id)!;
       },
+      async setHidden(id, isHidden) {
+        const acc = mockDb.accounts.find((a) => a.id === id);
+        if (!acc) throw new Error('계좌를 찾을 수 없습니다.');
+        acc.isHidden = isHidden;
+        return computeBalances().find((a) => a.id === id)!;
+      },
     },
     categories: {
       async list() {

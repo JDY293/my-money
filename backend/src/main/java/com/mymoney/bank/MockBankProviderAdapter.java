@@ -31,8 +31,13 @@ public class MockBankProviderAdapter implements BankProviderAdapter {
     }
 
     @Override
+    public boolean isTestbed() {
+        return true;
+    }
+
+    @Override
     public List<ExternalTransactionDto> fetchTransactions(UUID userId, String bankCode, LocalDate from, LocalDate to) {
-        // Returns empty deterministic mock list; never fakes real bank transactions
+        // Returns empty deterministic list; never fakes real bank transactions
         return List.of();
     }
 }

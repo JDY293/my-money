@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Upload } from 'lucide-react';
+import { Search, Upload } from 'lucide-react';
 import {
   BankStatusBadge,
   Button,
   Card,
+  EmptyState,
   ErrorState,
   PageHeader,
   SkeletonBlock,
@@ -18,6 +19,7 @@ export const BanksPage: React.FC = () => {
   const navigate = useNavigate();
   const { dataVersion, bumpDataVersion, showToast } = useApp();
   const [banks, setBanks] = useState<BankCatalogItem[]>([]);
+  const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [busyCode, setBusyCode] = useState<string | null>(null);
@@ -75,6 +77,24 @@ export const BanksPage: React.FC = () => {
         </span>
       </div>
 
+      <div style={{ position: 'relative', maxWidth: 420 }}>
+        <Search
+          size={16}
+          color="var(--text-muted)"
+          style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)' }}
+          aria-hidden="true"
+        />
+        <input
+          type="search"
+          className="input"
+          style={{ paddingLeft: 36 }}
+          placeholder="은행 이름으로 검색 (예: 카카오뱅크, 신한)"
+          aria-label="금융기관 검색"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+      </div>
+
       {loading ? (
         <div className="grid-4">
           {[1, 2, 3, 4].map((i) => (
@@ -83,9 +103,22 @@ export const BanksPage: React.FC = () => {
         </div>
       ) : error ? (
         <ErrorState message={error} onRetry={load} />
+      ) : banks.filter((b) => b.name.toLowerCase().includes(search.trim().toLowerCase())).length === 0 ? (
+        <Card>
+          <EmptyState
+            title="검색 조건에 맞는 금융기관이 없습니다."
+            action={
+              <Button variant="outline" size="sm" onClick={() => setSearch('')}>
+                검색 초기화
+              </Button>
+            }
+          />
+        </Card>
       ) : (
         <div className="grid-4">
-          {banks.map((bank) => (
+          {banks
+            .filter((b) => b.name.toLowerCase().includes(search.trim().toLowerCase()))
+            .map((bank) => (
             <Card key={bank.code} className="stack-sm">
               <div className="row-between" style={{ alignItems: 'flex-start' }}>
                 <div

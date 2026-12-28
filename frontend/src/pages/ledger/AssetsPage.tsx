@@ -20,6 +20,7 @@ export const AssetsPage: React.FC = () => {
   const navigate = useNavigate();
   const { dataVersion, bumpDataVersion, showToast } = useApp();
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [showHidden, setShowHidden] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -92,7 +93,16 @@ export const AssetsPage: React.FC = () => {
     showToast(acc.isActive ? '계좌가 비활성화되었습니다.' : '계좌가 활성화되었습니다.', 'default');
   };
 
+  const toggleHidden = async (acc: Account) => {
+    const next = !acc.isHidden;
+    await services.accounts.setHidden(acc.id, next);
+    bumpDataVersion();
+    showToast(next ? '계좌가 숨김 처리되었습니다.' : '계좌가 다시 표시됩니다.', 'default');
+  };
+
   const totalAssets = accounts.filter((a) => a.isActive).reduce((s, a) => s + a.balance, 0);
+  const hiddenCount = accounts.filter((a) => a.isHidden).length;
+  const visibleAccounts = showHidden ? accounts : accounts.filter((a) => !a.isHidden);
 
   return (
     <div className="stack-md">
@@ -114,11 +124,16 @@ export const AssetsPage: React.FC = () => {
       />
 
       <Card>
-        <span className="metric-label">총 순자산 (활성 계좌 합계 · 이체 중복 제외)</span>
+        <span className="metric-label">총 순자산 (활성 계좌 합계 · 숨김 계좌 포함 · 이체 중복 제외)</span>
         <div className="hero-net-worth">{formatKRW(totalAssets)}</div>
         <div className="row-wrap" style={{ marginTop: 12 }}>
           <Link to="/savings" className="btn btn-secondary btn-sm">저축 목표 관리</Link>
           <Link to="/recurring" className="btn btn-outline btn-sm">반복 거래 관리</Link>
+          {hiddenCount > 0 && (
+            <Button variant="outline" size="sm" onClick={() => setShowHidden((v) => !v)}>
+              {showHidden ? '숨김 계좌 접기' : `숨김 계좌 보기 (${hiddenCount})`}
+            </Button>
+          )}
         </div>
       </Card>
 
@@ -126,22 +141,31 @@ export const AssetsPage: React.FC = () => {
         <Card><SkeletonBlock height={180} /></Card>
       ) : error ? (
         <ErrorState message={error} onRetry={load} />
-      ) : accounts.length === 0 ? (
+      ) : visibleAccounts.length === 0 ? (
         <Card>
           <EmptyState
-            title="등록된 계좌가 없습니다."
-            action={<Button variant="primary" size="sm" onClick={openCreate}>첫 계좌 추가</Button>}
+            title={hiddenCount > 0 ? '표시 중인 계좌가 없습니다.' : '등록된 계좌가 없습니다.'}
+            action={
+              hiddenCount > 0 ? (
+                <Button variant="outline" size="sm" onClick={() => setShowHidden(true)}>
+                  숨김 계좌 보기 ({hiddenCount})
+                </Button>
+              ) : (
+                <Button variant="primary" size="sm" onClick={openCreate}>첫 계좌 추가</Button>
+              )
+            }
           />
         </Card>
       ) : (
         <div className="grid-3">
-          {accounts.map((acc) => (
+          {visibleAccounts.map((acc) => (
             <Card key={acc.id} className="stack-sm">
               <div className="row-between" style={{ alignItems: 'flex-start' }}>
                 <div>
                   <div className="row" style={{ gap: 6 }}>
                     <strong style={{ fontSize: 15 }}>{acc.name}</strong>
                     {!acc.isActive && <Badge variant="neutral">비활성</Badge>}
+                    {acc.isHidden && <Badge variant="warning">숨김</Badge>}
                   </div>
                   <div className="text-muted" style={{ fontSize: 12, marginTop: 2 }}>
                     {acc.accountType} · 초기 {formatKRW(acc.initialBalance)}
@@ -170,6 +194,9 @@ export const AssetsPage: React.FC = () => {
                 </Button>
                 <Button variant="ghost" size="sm" onClick={() => toggleActive(acc)}>
                   {acc.isActive ? '비활성화' : '활성화'}
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => toggleHidden(acc)}>
+                  {acc.isHidden ? '표시' : '숨기기'}
                 </Button>
               </div>
             </Card>

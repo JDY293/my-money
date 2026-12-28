@@ -82,7 +82,7 @@ class AuthAndIsolationTest {
                 bank_connection_id UUID REFERENCES bank_connections(id) ON DELETE SET NULL,
                 external_account_id VARCHAR(128), name VARCHAR(100) NOT NULL, account_type VARCHAR(50) NOT NULL,
                 initial_balance BIGINT NOT NULL DEFAULT 0, masked_account_number VARCHAR(64),
-                is_active BOOLEAN NOT NULL DEFAULT TRUE, last_synced_at TIMESTAMP WITH TIME ZONE,
+                is_active BOOLEAN NOT NULL DEFAULT TRUE, is_hidden BOOLEAN NOT NULL DEFAULT FALSE, last_synced_at TIMESTAMP WITH TIME ZONE,
                 created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
             );
@@ -112,6 +112,10 @@ class AuthAndIsolationTest {
                 title VARCHAR(200) NOT NULL DEFAULT '', memo VARCHAR(2000) NOT NULL DEFAULT '',
                 source_type VARCHAR(24) NOT NULL DEFAULT 'MANUAL',
                 external_tx_id VARCHAR(160), import_hash VARCHAR(128),
+                tx_status VARCHAR(16) NOT NULL DEFAULT 'NORMAL',
+                original_tx_id UUID,
+                category_source VARCHAR(16) NOT NULL DEFAULT 'USER',
+                category_confidence INT NOT NULL DEFAULT 100,
                 created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
             );
