@@ -9,5 +9,9 @@ spring:
     import: classpath:application-local.yml
 
 app:
+  cookie:
+    # Required for cross-site Refresh Cookie between GitHub Pages (https://jdy293.github.io) and Tailscale HTTPS (*.ts.net)
+    secure: ${COOKIE_SECURE:true}
+    same-site: ${COOKIE_SAME_SITE:None}
   cors:
-    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://100.89.170.26:5174}
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://100.89.170.26:5174,https://jdy293.github.io}
