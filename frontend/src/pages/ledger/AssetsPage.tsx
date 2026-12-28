@@ -172,7 +172,11 @@ export const AssetsPage: React.FC = () => {
                   </div>
                 </div>
                 {acc.bankName ? (
-                  <Badge variant="warning">{acc.bankName} (Mock)</Badge>
+                  services.isMockMode ? (
+                    <Badge variant="warning">{acc.bankName} (Mock)</Badge>
+                  ) : (
+                    <Badge variant="info">{acc.bankName}</Badge>
+                  )
                 ) : (
                   <Badge variant="neutral">수동</Badge>
                 )}

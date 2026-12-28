@@ -48,8 +48,10 @@ export const SyncManagementPage: React.FC = () => {
       bumpDataVersion();
       if (log.status === 'SUCCESS') {
         showToast(
-          `[Mock 테스트] 신규 ${log.insertedCount}건 · 중복 제외 ${log.skippedDuplicateCount}건 (실제 은행 조회 아님)`,
-          'default'
+          log.isMock || services.isMockMode
+            ? `[Mock 테스트] 신규 ${log.insertedCount}건 · 중복 제외 ${log.skippedDuplicateCount}건 (실제 은행 조회 아님)`
+            : `동기화 완료: 신규 ${log.insertedCount}건 · 중복 제외 ${log.skippedDuplicateCount}건`,
+          log.isMock || services.isMockMode ? 'default' : 'success'
         );
       } else {
         showToast(log.errorMessage || '동기화에 실패했습니다.', 'error');
@@ -62,7 +64,11 @@ export const SyncManagementPage: React.FC = () => {
   const handleToggleAuto = async (conn: BankConnection, next: boolean) => {
     await services.banks.setAutoSync(conn.id, next);
     bumpDataVersion();
-    showToast(`[Mock] 자동 동기화 ${next ? '활성화' : '비활성화'} 설정됨`);
+    showToast(
+      conn.isMock || services.isMockMode
+        ? `[Mock] 자동 동기화 ${next ? '활성화' : '비활성화'} 설정됨`
+        : `자동 동기화가 ${next ? '활성화' : '비활성화'}되었습니다.`
+    );
   };
 
   const expiredCount = connections.filter((c) => c.status === 'EXPIRED' || c.status === 'ERROR').length;
@@ -82,7 +88,15 @@ export const SyncManagementPage: React.FC = () => {
 
       <div className="banner banner-info">
         <span>
-          실제 자동 거래 업데이트 스케줄러는 금융 API 계약 확정 후 동작합니다. 현재 표시되는 수동 동기화 결과는 <strong>개발용 Mock 테스트</strong>입니다.
+          {services.isMockMode ? (
+            <>
+              실제 자동 거래 업데이트 스케줄러는 금융 API 계약 확정 후 동작합니다. 현재 표시되는 수동 동기화 결과는 <strong>개발용 Mock 테스트</strong>입니다.
+            </>
+          ) : (
+            <>
+              실제 금융 API 자동 동기화는 계약 확정 전까지 비활성 상태입니다. 현재 주력 자동 수집은 Android 은행 앱 알림 기반(우선 검증 대상: 카카오뱅크)입니다.
+            </>
+          )}
         </span>
       </div>
 
@@ -138,7 +152,7 @@ export const SyncManagementPage: React.FC = () => {
                     {conn.failureReason ? (
                       <span className="text-expense" style={{ fontSize: 12 }}>{conn.failureReason}</span>
                     ) : conn.lastSyncStatus === 'SUCCESS' ? (
-                      <Badge variant="success">성공 (Mock)</Badge>
+                      <Badge variant="success">{conn.isMock ? '성공 (Mock)' : '성공'}</Badge>
                     ) : (
                       <span className="text-muted" style={{ fontSize: 12 }}>미실행</span>
                     )}

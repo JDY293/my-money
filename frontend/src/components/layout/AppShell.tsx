@@ -5,14 +5,12 @@ import {
   Building2,
   ChevronLeft,
   ChevronRight,
-  CreditCard,
   LayoutDashboard,
   ListOrdered,
   LogOut,
   Menu,
   PiggyBank,
   Plus,
-  RefreshCw,
   Repeat,
   Settings,
   Tag,
@@ -36,11 +34,11 @@ const ROUTE_TITLES: Array<{ match: (p: string) => boolean; title: string; showMo
   { match: (p) => p === '/budgets', title: '예산 관리', showMonthPicker: true },
   { match: (p) => p === '/recurring', title: '반복 거래 관리' },
   { match: (p) => p === '/savings', title: '저축 목표 관리' },
-  { match: (p) => p === '/banks', title: '은행 선택 및 계좌 연동' },
-  { match: (p) => p === '/banks/connected', title: '연결된 계좌 목록' },
-  { match: (p) => p === '/banks/sync', title: '계좌 동기화 관리' },
-  { match: (p) => p === '/banks/sync/history', title: '동기화 이력' },
-  { match: (p) => p.startsWith('/banks/reconnect/'), title: '금융 인증 재연결' },
+  { match: (p) => p === '/banks', title: '은행 알림 관리' },
+  { match: (p) => p === '/banks/connected', title: '연결된 계좌 (API 보류)' },
+  { match: (p) => p === '/banks/sync', title: 'API 동기화 관리 (보류)' },
+  { match: (p) => p === '/banks/sync/history', title: '금융 API 동기화 이력 (보류)' },
+  { match: (p) => p.startsWith('/banks/reconnect/'), title: '금융 인증 재연결 (보류)' },
   { match: (p) => p === '/settings/categories', title: '카테고리 관리' },
   { match: (p) => p === '/settings/profile', title: '내 정보' },
   { match: (p) => p === '/settings/security', title: '보안 설정' },
@@ -68,11 +66,9 @@ const SIDEBAR_GROUPS = [
     ],
   },
   {
-    title: '금융 연동',
+    title: '은행 수집',
     items: [
-      { to: '/banks', label: '계좌 연동', icon: Building2 },
-      { to: '/banks/connected', label: '연결된 계좌', icon: CreditCard },
-      { to: '/banks/sync', label: '동기화 관리', icon: RefreshCw },
+      { to: '/banks', label: '은행 알림 관리', icon: Building2 },
     ],
   },
   {
@@ -259,11 +255,9 @@ export const AppShell: React.FC = () => {
             </div>
           </div>
           <div className="stack-sm">
-            <div className="sidebar-group-title" style={{ padding: 0 }}>금융 연동</div>
+            <div className="sidebar-group-title" style={{ padding: 0 }}>은행 수집</div>
             <div className="grid-2">
-              <Button variant="outline" onClick={() => goFromMore('/banks')}>계좌 연동</Button>
-              <Button variant="outline" onClick={() => goFromMore('/banks/connected')}>연결된 계좌</Button>
-              <Button variant="outline" onClick={() => goFromMore('/banks/sync')}>동기화 관리</Button>
+              <Button variant="outline" onClick={() => goFromMore('/banks')}>은행 알림 관리</Button>
               <Button variant="outline" onClick={() => goFromMore('/transactions/import')}>엑셀 가져오기</Button>
             </div>
           </div>

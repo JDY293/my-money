@@ -33,15 +33,25 @@ export const SyncHistoryPage: React.FC = () => {
   return (
     <div className="stack-md">
       <PageHeader
-        title="동기화 이력"
-        description="수동·자동 동기화 시도 결과와 실패 사유를 조회합니다."
+        title="금융 API 동기화 이력 (보류)"
+        description="금융기관 API 동기화 전용 이력입니다. 현재 해당 기능은 보류 상태입니다."
         actions={
-          <Link to="/banks/sync" className="btn btn-outline btn-sm">
-            <ArrowLeft size={14} aria-hidden="true" />
-            동기화 관리
-          </Link>
+          <div className="row-wrap" style={{ gap: 8 }}>
+            <Link to="/banks" className="btn btn-primary btn-sm">
+              <ArrowLeft size={14} aria-hidden="true" />
+              은행 알림 관리
+            </Link>
+            <Link to="/transactions" className="btn btn-outline btn-sm">거래내역</Link>
+          </div>
         }
       />
+
+      <div className="banner banner-info">
+        <span>
+          이 화면은 <strong>금융기관 API(현재 보류)</strong> 동기화 이력 전용입니다.
+          Android 알림으로 자동 수집된 거래는 <strong>거래내역</strong>에서 확인할 수 있습니다.
+        </span>
+      </div>
 
       <div className="chip-group">
         {([

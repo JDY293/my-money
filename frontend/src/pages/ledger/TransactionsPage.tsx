@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Download, Filter, Plus, Search, Upload } from 'lucide-react';
+import { Download, Filter, Plus, RefreshCw, Search, Upload } from 'lucide-react';
 import {
   Badge,
   Button,
@@ -14,8 +14,16 @@ import {
 } from '../../components/ui';
 import { useApp } from '../../context/AppContext';
 import { services } from '../../services';
+import { apiRequest } from '../../services/api/httpClient';
 import type { Account, Category, Transaction, TxType } from '../../types/domain';
-import { downloadTextFile, formatKRW, formatSignedKRW, getTodayKST } from '../../utils/format';
+import { downloadTextFile, formatDateTime, formatKRW, formatSignedKRW, getTodayKST } from '../../utils/format';
+
+interface NotificationIngestStatus {
+  enabled: boolean;
+  activeDeviceCount: number;
+  ingestedTransactionCount: number;
+  lastDeviceSeenAt: string | null;
+}
 
 export const TransactionsPage: React.FC = () => {
   const { yearMonth, dataVersion, bumpDataVersion, showToast } = useApp();
@@ -37,6 +45,7 @@ export const TransactionsPage: React.FC = () => {
 
   const [selectedTx, setSelectedTx] = useState<Transaction | null>(null);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
+  const [ingestStatus, setIngestStatus] = useState<NotificationIngestStatus | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -58,6 +67,11 @@ export const TransactionsPage: React.FC = () => {
       setItems(txs);
       setAccounts(accs);
       setCategories(cats);
+      if (!services.isMockMode) {
+        apiRequest<NotificationIngestStatus>('/notification-ingest/status')
+          .then(setIngestStatus)
+          .catch(() => setIngestStatus(null));
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : '거래내역을 불러오지 못했습니다.');
     } finally {
@@ -72,8 +86,12 @@ export const TransactionsPage: React.FC = () => {
   const catMap = Object.fromEntries(categories.map((c) => [c.id, c]));
   const accMap = Object.fromEntries(accounts.map((a) => [a.id, a]));
 
-  const totalIncome = items.filter((t) => t.txType === 'INCOME').reduce((s, t) => s + t.amount, 0);
-  const totalExpense = items.filter((t) => t.txType === 'EXPENSE').reduce((s, t) => s + t.amount, 0);
+  const totalIncome = items
+    .filter((t) => t.txType === 'INCOME' && t.txStatus !== 'CANCELED')
+    .reduce((s, t) => s + t.amount, 0);
+  const totalExpense = items
+    .filter((t) => t.txType === 'EXPENSE' && t.txStatus !== 'CANCELED')
+    .reduce((s, t) => s + t.amount, 0);
 
   const resetFilters = () => {
     setQuery('');
@@ -115,6 +133,7 @@ export const TransactionsPage: React.FC = () => {
   const sourceLabel = (s: Transaction['sourceType']) => {
     if (s === 'EXCEL_IMPORT') return <Badge variant="info">엑셀</Badge>;
     if (s === 'BANK_API') return <Badge variant="success">은행</Badge>;
+    if (s === 'ANDROID_NOTIFICATION') return <Badge variant="info">Android 알림</Badge>;
     if (s === 'RECURRING') return <Badge variant="warning">반복</Badge>;
     return <Badge variant="neutral">수동</Badge>;
   };
@@ -177,6 +196,17 @@ export const TransactionsPage: React.FC = () => {
         description="수입·지출·이체 내역을 검색하고 필터링합니다."
         actions={
           <>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                bumpDataVersion();
+                showToast('거래내역과 통계를 새로고침했습니다.', 'success');
+              }}
+            >
+              <RefreshCw size={14} aria-hidden="true" />
+              새로고침
+            </Button>
             <Button variant="outline" size="sm" onClick={() => navigate('/transactions/import')}>
               <Upload size={14} aria-hidden="true" />
               엑셀 가져오기
@@ -192,6 +222,20 @@ export const TransactionsPage: React.FC = () => {
           </>
         }
       />
+
+      {/* Android Auto-Collection Sync Status */}
+      {ingestStatus && (ingestStatus.activeDeviceCount > 0 || ingestStatus.ingestedTransactionCount > 0) && (
+        <div className="banner banner-info row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
+          <div style={{ fontSize: 13 }}>
+            <strong>Android 알림 자동 수집: </strong>
+            활성 기기 {ingestStatus.activeDeviceCount}대 · 누적 {ingestStatus.ingestedTransactionCount}건
+            {ingestStatus.lastDeviceSeenAt && ` · 마지막 수신 ${formatDateTime(ingestStatus.lastDeviceSeenAt)}`}
+          </div>
+          <Button variant="outline" size="sm" onClick={() => navigate('/settings/security')}>
+            기기 관리
+          </Button>
+        </div>
+      )}
 
       {/* Filter Bar */}
       <Card>
@@ -353,8 +397,12 @@ export const TransactionsPage: React.FC = () => {
             {Object.entries(groupedByDate)
               .sort(([a], [b]) => b.localeCompare(a))
               .map(([date, list]) => {
-                const dayExp = list.filter((t) => t.txType === 'EXPENSE').reduce((s, t) => s + t.amount, 0);
-                const dayInc = list.filter((t) => t.txType === 'INCOME').reduce((s, t) => s + t.amount, 0);
+                const dayExp = list
+                  .filter((t) => t.txType === 'EXPENSE' && t.txStatus !== 'CANCELED')
+                  .reduce((s, t) => s + t.amount, 0);
+                const dayInc = list
+                  .filter((t) => t.txType === 'INCOME' && t.txStatus !== 'CANCELED')
+                  .reduce((s, t) => s + t.amount, 0);
                 return (
                   <Card key={date}>
                     <div className="row-between" style={{ paddingBottom: 8, borderBottom: '1px solid var(--border-divider)', fontSize: 12 }}>
@@ -367,7 +415,11 @@ export const TransactionsPage: React.FC = () => {
                     {list.map((tx) => (
                       <div key={tx.id} className="tx-list-item" onClick={() => setSelectedTx(tx)}>
                         <div style={{ minWidth: 0 }}>
-                          <div className="font-semibold truncate">{tx.title || '거래'}</div>
+                          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                            <span className="font-semibold truncate">{tx.title || '거래'}</span>
+                            {txStatusBadge(tx.txStatus)}
+                            {tx.sourceType === 'ANDROID_NOTIFICATION' && sourceLabel(tx.sourceType)}
+                          </div>
                           <div className="text-muted" style={{ fontSize: 12 }}>
                             {tx.txType === 'TRANSFER'
                               ? `${accMap[tx.fromAccountId ?? '']?.name ?? ''} → ${accMap[tx.toAccountId ?? '']?.name ?? ''}`
@@ -376,8 +428,15 @@ export const TransactionsPage: React.FC = () => {
                         </div>
                         <span
                           className={`font-bold tabular-nums ${
-                            tx.txType === 'INCOME' ? 'text-income' : tx.txType === 'EXPENSE' ? 'text-expense' : 'text-transfer'
+                            tx.txStatus === 'CANCELED'
+                              ? 'text-muted'
+                              : tx.txType === 'INCOME'
+                              ? 'text-income'
+                              : tx.txType === 'EXPENSE'
+                              ? 'text-expense'
+                              : 'text-transfer'
                           }`}
+                          style={tx.txStatus === 'CANCELED' ? { textDecoration: 'line-through' } : undefined}
                         >
                           {formatSignedKRW(tx.amount, tx.txType)}
                         </span>

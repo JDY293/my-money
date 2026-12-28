@@ -14,12 +14,26 @@ public interface BankProviderAdapter {
     record OAuthTokens(String accessToken, String refreshToken, Instant expiresAt, String userSeqNo, String scope) {}
     record ExternalAccount(String externalAccountId, String fintechUseNum, String name, String maskedNumber, String accountType, long balance) {}
 
+    /**
+     * Refresh Token이 만료되었거나 금융기관에서 폐기되어 사용자 재인증이 필요한 경우 던지는 예외.
+     * 일시적 네트워크 오류와 구분하기 위해 사용한다.
+     */
+    class RefreshTokenExpiredException extends RuntimeException {
+        public RefreshTokenExpiredException(String message) {
+            super(message);
+        }
+    }
+
     String getProviderCode();
     boolean supports(String bankCode);
     boolean isMock();
     boolean isTestbed();
 
     List<ExternalTransactionDto> fetchTransactions(UUID userId, String bankCode, LocalDate from, LocalDate to);
+
+    default String getRedirectUri() {
+        return "";
+    }
 
     default String buildAuthorizationUrl(UUID userId, String bankCode, String state) {
         throw new UnsupportedOperationException("OAuth 인증 URL 발급이 아직 구성되지 않았습니다.");

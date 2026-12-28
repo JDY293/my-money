@@ -24,7 +24,12 @@ export const WithdrawPage: React.FC = () => {
     try {
       await services.auth.withdrawAccount(password);
       setUser(null);
-      showToast('[Mock] 회원 탈퇴 절차 테스트가 완료되었습니다.', 'default');
+      showToast(
+        services.isMockMode
+          ? '[Mock] 회원 탈퇴 절차 테스트가 완료되었습니다.'
+          : '회원 탈퇴가 완료되었습니다.',
+        'default'
+      );
       navigate('/login', { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : '탈퇴 처리에 실패했습니다.');

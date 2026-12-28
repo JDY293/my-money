@@ -37,7 +37,8 @@ public class SecurityConfig {
                 // Stateless Bearer-authenticated endpoints and initial auth calls are protected by CORS/SameSite/JWT
                 .ignoringRequestMatchers("/api/auth/**", "/api/users/**", "/api/dashboard/**", "/api/transactions/**",
                     "/api/accounts/**", "/api/categories/**", "/api/budgets/**", "/api/statistics/**",
-                    "/api/recurring/**", "/api/savings/**", "/api/banks/**", "/api/bank-connections/**", "/api/sync/**")
+                    "/api/recurring/**", "/api/savings/**", "/api/banks/**", "/api/bank-connections/**", "/api/sync/**",
+                    "/api/notification-ingest/**")
             )
             .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .exceptionHandling(ex -> ex.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
@@ -50,7 +51,10 @@ public class SecurityConfig {
                     "/api/auth/logout",
                     "/api/auth/forgot-password",
                     "/api/auth/reset-password",
-                    "/api/banks"
+                    "/api/banks",
+                    "/api/banks/oauth/callback",
+                    "/api/notification-ingest/devices/pair",
+                    "/api/notification-ingest/transactions"
                 ).permitAll()
                 .anyRequest().authenticated()
             )

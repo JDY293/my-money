@@ -1,5 +1,5 @@
 export type TxType = 'INCOME' | 'EXPENSE' | 'TRANSFER';
-export type SourceType = 'MANUAL' | 'EXCEL_IMPORT' | 'BANK_API' | 'RECURRING';
+export type SourceType = 'MANUAL' | 'EXCEL_IMPORT' | 'BANK_API' | 'RECURRING' | 'ANDROID_NOTIFICATION';
 export type Frequency = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY';
 export type OccurrenceStatus = 'PENDING' | 'CONFIRMED' | 'SKIPPED';
 

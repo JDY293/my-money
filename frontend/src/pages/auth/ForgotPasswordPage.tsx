@@ -37,9 +37,11 @@ export const ForgotPasswordPage: React.FC = () => {
       {doneMessage ? (
         <div className="stack-md">
           <div className="banner banner-success">{doneMessage}</div>
-          <Link to="/reset-password?token=mock-token" className="btn btn-secondary btn-full">
-            재설정 화면 미리보기 (Mock)
-          </Link>
+          {services.isMockMode && (
+            <Link to="/reset-password?token=mock-token" className="btn btn-secondary btn-full">
+              재설정 화면 미리보기 (Mock)
+            </Link>
+          )}
           <Link to="/login" className="btn btn-outline btn-full">
             로그인으로 돌아가기
           </Link>

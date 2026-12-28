@@ -33,7 +33,12 @@ export const VerifyEmailPage: React.FC = () => {
 
   const handleResend = () => {
     setCooldown(60);
-    showToast('개발 Mock 모드: 실제 이메일은 발송되지 않습니다.', 'default');
+    showToast(
+      services.isMockMode
+        ? '개발 Mock 모드: 실제 이메일은 발송되지 않습니다.'
+        : '현재 이메일 자동 발송 기능은 제공되지 않습니다.',
+      'default'
+    );
   };
 
   return (
@@ -50,7 +55,9 @@ export const VerifyEmailPage: React.FC = () => {
               {email ? <strong>{email}</strong> : '가입하신 이메일'}로 인증 안내가 표시됩니다.
             </p>
             <div className="banner banner-info" style={{ textAlign: 'left', width: '100%' }}>
-              실제 메일 서버 연결 전이므로 개발 환경에서는 인증 메일이 발송되지 않습니다.
+              {services.isMockMode
+                ? '개발 환경 Mock 모드에서는 실제 이메일이 발송되지 않습니다.'
+                : '현재 이메일 자동 발송 기능은 제공되지 않습니다. 이메일 인증 기능이 준비되면 이용할 수 있습니다.'}
             </div>
             <Button variant="secondary" fullWidth disabled={cooldown > 0} onClick={handleResend}>
               {cooldown > 0 ? `재발송 대기 (${cooldown}초)` : '인증 메일 재발송'}

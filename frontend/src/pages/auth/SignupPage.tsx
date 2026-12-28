@@ -47,7 +47,7 @@ export const SignupPage: React.FC = () => {
   return (
     <AuthLayout
       title="회원가입"
-      subtitle="필수 정보를 입력하고 이메일 인증을 진행하세요. (개발 환경 Mock 흐름)"
+      subtitle="필수 정보를 입력하고 계정을 생성하세요."
     >
       <form className="stack-md" onSubmit={handleSubmit} noValidate>
         {formError && (

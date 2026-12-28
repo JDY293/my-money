@@ -35,7 +35,7 @@ app:
     access-expiration-seconds: ${JWT_ACCESS_EXP_SECONDS:900}
     refresh-expiration-seconds: ${JWT_REFRESH_EXP_SECONDS:1209600}
   cookie:
-    # Cross-site cookies between Cloudflare Pages (*.pages.dev) and Render (*.onrender.com)
+    # Cross-site cookies between GitHub Pages (https://jdy293.github.io/my-money/) and Render (*.onrender.com)
     secure: true
     same-site: ${COOKIE_SAME_SITE:None}
   cors:

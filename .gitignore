@@ -7,3 +7,9 @@
 # OS & editor files
 .DS_Store
 Thumbs.db
+
+# Signing keys, temp & log files
+*.jks
+*.keystore
+*.tmp
+*.log

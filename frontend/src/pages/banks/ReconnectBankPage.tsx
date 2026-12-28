@@ -33,7 +33,11 @@ export const ReconnectBankPage: React.FC = () => {
     try {
       await services.banks.reconnectMock(conn.id);
       bumpDataVersion();
-      showToast(`[Mock] ${conn.bankName} 재연결 테스트가 완료되었습니다.`);
+      showToast(
+        conn.isMock || services.isMockMode
+          ? `[Mock] ${conn.bankName} 재연결 테스트가 완료되었습니다.`
+          : `${conn.bankName} 재연결 요청이 완료되었습니다.`
+      );
       navigate('/banks/sync');
     } finally {
       setSubmitting(false);
@@ -56,15 +60,21 @@ export const ReconnectBankPage: React.FC = () => {
         </div>
         {conn.failureReason && <div className="banner banner-danger">{conn.failureReason}</div>}
         <div className="banner banner-warning">
-          실제 금융 인증은 API 계약 확정 이후 연동됩니다. 현재는 개발 환경 Mock 재연결 테스트만 수행합니다.
+          {conn.isMock || services.isMockMode
+            ? '실제 금융 인증은 API 계약 확정 이후 연동됩니다. 현재는 개발 환경 Mock 재연결 테스트만 수행합니다.'
+            : '실제 금융 API 재연결은 계약 확정 이후 지원됩니다. 현재는 연결 안내만 제공됩니다.'}
         </div>
         <label className="checkbox-row">
           <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
-          <span>조회 범위 및 테스트 재연결 안내를 확인했습니다.</span>
+          <span>
+            {conn.isMock || services.isMockMode
+              ? '조회 범위 및 테스트 재연결 안내를 확인했습니다.'
+              : '조회 범위 및 재연결 안내를 확인했습니다.'}
+          </span>
         </label>
         <div className="row">
-          <Button variant="primary" fullWidth disabled={!agreed} loading={submitting} onClick={handleReconnect}>
-            재연결 진행 (Mock)
+          <Button variant="primary" fullWidth disabled={!agreed || (!conn.isMock && !services.isMockMode)} loading={submitting} onClick={handleReconnect}>
+            {conn.isMock || services.isMockMode ? '재연결 진행 (Mock)' : '재연결 준비 중'}
           </Button>
           <Link to="/banks/connected" className="btn btn-outline">취소</Link>
         </div>

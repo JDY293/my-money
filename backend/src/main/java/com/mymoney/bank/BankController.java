@@ -33,6 +33,16 @@ public class BankController {
         return Map.of("authorizeUrl", service.buildOAuthAuthorizeUrl(user.id(), bankCode));
     }
 
+    @GetMapping("/api/banks/oauth/callback")
+    public BankSyncService.OAuthCallbackResult oauthCallback(
+        @RequestParam(required = false) String code,
+        @RequestParam(required = false) String state,
+        @RequestParam(required = false) String error,
+        @AuthenticationPrincipal AuthenticatedUser user
+    ) {
+        return service.handleOAuthCallback(code, state, error, user != null ? user.id() : null);
+    }
+
     @GetMapping("/api/bank-connections")
     public List<BankConnectionDto> connections(@AuthenticationPrincipal AuthenticatedUser user) {
         return service.listConnections(user.id());

@@ -66,7 +66,7 @@ export const DashboardPage: React.FC = () => {
 
   return (
     <div className="stack-md">
-      {data.bankSummary.isMockMode && (
+      {services.isMockMode && (
         <div className="banner banner-warning">
           <span>
             현재 화면은 <strong>개발 환경 Mock 데이터</strong>로 표시됩니다. 실제 은행 API는 연결되어 있지 않습니다.
@@ -81,7 +81,8 @@ export const DashboardPage: React.FC = () => {
             <span className="metric-label">총 순자산 (활성 계좌 합계)</span>
             <div className="hero-net-worth">{formatKRW(data.totalNetWorth)}</div>
             <div className="text-muted tabular-nums" style={{ fontSize: 12, marginTop: 6 }}>
-              전체 계좌 잔액 {formatKRW(data.totalAccountBalance)} · 연결 금융기관 {data.bankSummary.connectedCount}/{data.bankSummary.totalSupported}
+              전체 계좌 잔액 {formatKRW(data.totalAccountBalance)}
+              {services.isMockMode && ` · 연결 금융기관 ${data.bankSummary.connectedCount}/${data.bankSummary.totalSupported}`}
             </div>
           </div>
           <div className="row-wrap">
@@ -294,7 +295,11 @@ export const DashboardPage: React.FC = () => {
                 <div>
                   <div className="font-semibold">{acc.name}</div>
                   <div className="text-muted" style={{ fontSize: 12 }}>
-                    {acc.bankName ? `${acc.bankName} · Mock` : acc.accountType}
+                    {acc.bankName
+                      ? services.isMockMode
+                        ? `${acc.bankName} · Mock`
+                        : acc.bankName
+                      : acc.accountType}
                   </div>
                 </div>
                 <strong className="tabular-nums">{formatKRW(acc.balance)}</strong>
@@ -304,12 +309,18 @@ export const DashboardPage: React.FC = () => {
           <hr className="divider" />
           <div className="stack-sm">
             <div className="row-between" style={{ fontSize: 13 }}>
-              <span className="text-secondary">연동 금융기관 (Mock)</span>
-              <span className="font-semibold">
-                {data.bankSummary.connectedCount} / {data.bankSummary.totalSupported}
+              <span className="text-secondary">
+                {services.isMockMode ? '연동 금융기관 (Mock)' : '은행 알림 수집'}
               </span>
+              {services.isMockMode ? (
+                <span className="font-semibold">
+                  {data.bankSummary.connectedCount} / {data.bankSummary.totalSupported}
+                </span>
+              ) : (
+                <span className="text-muted" style={{ fontSize: 12 }}>카카오뱅크 우선 검증</span>
+              )}
             </div>
-            {data.bankSummary.issueCount > 0 && (
+            {services.isMockMode && data.bankSummary.issueCount > 0 && (
               <div className="banner banner-warning" style={{ padding: '8px 12px' }}>
                 <span className="row" style={{ gap: 6 }}>
                   <AlertTriangle size={16} aria-hidden="true" />
@@ -320,10 +331,10 @@ export const DashboardPage: React.FC = () => {
             )}
             <div className="row-wrap">
               <Button variant="secondary" size="sm" onClick={() => navigate('/banks')}>
-                계좌 연동
+                은행 알림 관리
               </Button>
-              <Button variant="outline" size="sm" onClick={() => navigate('/banks/sync')}>
-                동기화 관리
+              <Button variant="outline" size="sm" onClick={() => navigate('/settings/security')}>
+                기기 관리
               </Button>
             </div>
           </div>

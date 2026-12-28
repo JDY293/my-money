@@ -33,18 +33,56 @@ public class KftcOpenBankingAdapter implements BankProviderAdapter {
     private final String clientId;
     private final String clientSecret;
     private final String redirectUri;
+    private final boolean productionEnabled;
 
     public KftcOpenBankingAdapter(
-        @Value("${app.bank.kftc.base-url:https://testapi.openbanking.or.kr}") String baseUrl,
+        @Value("${app.bank.kftc.base-url:${KFTC_BASE_URL:https://testapi.openbanking.or.kr}}") String baseUrl,
         @Value("${KFTC_CLIENT_ID:}") String clientId,
         @Value("${KFTC_CLIENT_SECRET:}") String clientSecret,
-        @Value("${KFTC_REDIRECT_URI:http://localhost:8080/api/banks/oauth/callback}") String redirectUri
+        @Value("${app.bank.kftc.redirect-uri:${KFTC_REDIRECT_URI:http://localhost:8080/api/banks/oauth/callback}}") String redirectUri,
+        @Value("${app.bank.kftc.production-enabled:false}") boolean productionEnabled
     ) {
-        this.baseUrl = baseUrl.replaceAll("/+$", "");
-        this.clientId = clientId;
-        this.clientSecret = clientSecret;
-        this.redirectUri = redirectUri;
+        this.baseUrl = (baseUrl == null ? "" : baseUrl.trim()).replaceAll("/+$", "");
+        this.clientId = clientId == null ? "" : clientId.trim();
+        this.clientSecret = clientSecret == null ? "" : clientSecret.trim();
+        this.redirectUri = redirectUri == null ? "" : redirectUri.trim();
+        this.productionEnabled = productionEnabled;
+        if (!this.baseUrl.isEmpty() && !isTestbed() && !this.productionEnabled) {
+            throw new IllegalStateException("운영 오픈뱅킹 URL은 app.bank.kftc.production-enabled=true 명시 설정 없이 사용할 수 없습니다.");
+        }
         this.restClient = RestClient.builder().baseUrl(this.baseUrl).build();
+    }
+
+    public KftcOpenBankingAdapter(
+        String baseUrl,
+        String clientId,
+        String clientSecret,
+        String redirectUri
+    ) {
+        this(baseUrl, clientId, clientSecret, redirectUri, false);
+    }
+
+    @Override
+    public String getRedirectUri() {
+        return redirectUri;
+    }
+
+    private void requireOAuthConfig() {
+        if (baseUrl.isBlank()) {
+            throw new IllegalStateException("KFTC_BASE_URL 환경변수가 설정되지 않았습니다.");
+        }
+        if (!isTestbed() && !productionEnabled) {
+            throw new IllegalStateException("운영 오픈뱅킹 URL은 명시적 활성화 없이 사용할 수 없습니다.");
+        }
+        if (clientId.isBlank()) {
+            throw new IllegalStateException("KFTC_CLIENT_ID 환경변수가 설정되지 않았습니다.");
+        }
+        if (clientSecret.isBlank()) {
+            throw new IllegalStateException("KFTC_CLIENT_SECRET 환경변수가 설정되지 않았습니다.");
+        }
+        if (redirectUri.isBlank()) {
+            throw new IllegalStateException("KFTC_REDIRECT_URI 환경변수가 설정되지 않았습니다.");
+        }
     }
 
     @Override
@@ -69,9 +107,7 @@ public class KftcOpenBankingAdapter implements BankProviderAdapter {
 
     @Override
     public String buildAuthorizationUrl(UUID userId, String bankCode, String state) {
-        if (clientId.isBlank()) {
-            throw new IllegalStateException("KFTC_CLIENT_ID 환경변수가 설정되지 않았습니다.");
-        }
+        requireOAuthConfig();
         String encRedirect = URLEncoder.encode(redirectUri, StandardCharsets.UTF_8);
         String encScope = URLEncoder.encode("login inquiry", StandardCharsets.UTF_8);
         return baseUrl + "/oauth/2.0/authorize"
@@ -86,6 +122,7 @@ public class KftcOpenBankingAdapter implements BankProviderAdapter {
     @Override
     @SuppressWarnings("unchecked")
     public OAuthTokens exchangeAuthorizationCode(String code) {
+        requireOAuthConfig();
         var form = new LinkedMultiValueMap<String, String>();
         form.add("code", code);
         form.add("client_id", clientId);
@@ -109,6 +146,41 @@ public class KftcOpenBankingAdapter implements BankProviderAdapter {
             Instant.now().plusSeconds(expiresIn),
             (String) res.get("user_seq_no"),
             (String) res.getOrDefault("scope", "login inquiry")
+        );
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public OAuthTokens refreshAccessToken(String refreshToken) {
+        requireOAuthConfig();
+        if (refreshToken == null || refreshToken.isBlank()) {
+            throw new RefreshTokenExpiredException("저장된 Refresh Token이 없습니다.");
+        }
+        var form = new LinkedMultiValueMap<String, String>();
+        form.add("client_id", clientId);
+        form.add("client_secret", clientSecret);
+        form.add("refresh_token", refreshToken);
+        form.add("scope", "login inquiry");
+        form.add("grant_type", "refresh_token");
+
+        Map<String, Object> res = restClient.post()
+            .uri("/oauth/2.0/token")
+            .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+            .body(form)
+            .retrieve()
+            .body(Map.class);
+        if (res == null || !res.containsKey("access_token")) {
+            throw new RefreshTokenExpiredException("오픈뱅킹 토큰 갱신 응답에 access_token이 없습니다.");
+        }
+        long expiresIn = ((Number) res.getOrDefault("expires_in", 7776000)).longValue();
+        Object newRefresh = res.get("refresh_token");
+        String refreshOut = (newRefresh instanceof String s && !s.isBlank()) ? s : null;
+        return new OAuthTokens(
+            (String) res.get("access_token"),
+            refreshOut,
+            Instant.now().plusSeconds(expiresIn),
+            (String) res.get("user_seq_no"),
+            res.get("scope") instanceof String sc && !sc.isBlank() ? sc : null
         );
     }
 

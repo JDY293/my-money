@@ -1,0 +1,13 @@
+# Tailscale-only local profile (NO 0.0.0.0 or :: wildcard binding!)
+# Must be started with TAILSCALE_BIND_IP set to the host's Tailscale IPv4 (e.g. 100.89.170.26).
+server:
+  address: ${TAILSCALE_BIND_IP}
+  port: ${SERVER_PORT:18080}
+
+spring:
+  config:
+    import: classpath:application-local.yml
+
+app:
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://100.89.170.26:5174}

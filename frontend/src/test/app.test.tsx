@@ -102,7 +102,8 @@ describe('MY-MONEY Phase 1 Frontend', () => {
     for (const name of banks) {
       expect(await screen.findByText(name)).toBeInTheDocument();
     }
-    expect(screen.getByText(/실제 금융 API 지원 여부와 계약이 확정되지 않았습니다/)).toBeInTheDocument();
+    expect(screen.getAllByText(/우선 검증 대상/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/기존 KFTC Open Banking/)).toBeInTheDocument();
   });
 
   it('runs manual mock sync in SyncManagementPage', async () => {

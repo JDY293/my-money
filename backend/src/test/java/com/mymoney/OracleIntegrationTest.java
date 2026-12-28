@@ -13,9 +13,21 @@ import com.mymoney.ledger.LedgerDtos.BudgetUpsertRequest;
 import com.mymoney.ledger.LedgerDtos.TransactionCreateRequest;
 import com.mymoney.ledger.LedgerDtos.TransactionUpdateRequest;
 import com.mymoney.ledger.LedgerService;
+import com.mymoney.notification.NotificationIngestDtos.DevicePairRequest;
+import com.mymoney.notification.NotificationIngestDtos.IngestTransactionRequest;
+import com.mymoney.notification.NotificationIngestDtos.IngestTransactionResponse;
+import com.mymoney.notification.NotificationIngestService;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -35,12 +47,14 @@ import org.springframework.test.context.ActiveProfiles;
 class OracleIntegrationTest {
 
     @Autowired JdbcTemplate jdbcTemplate;
+    @Autowired DataSource dataSource;
     @Autowired AuthService authService;
     @Autowired LedgerService ledgerService;
     @Autowired BankSyncService bankSyncService;
+    @Autowired NotificationIngestService notificationIngestService;
 
     @Test
-    void fullOracleMigrationAndIntegrationFlow() {
+    void fullOracleMigrationAndIntegrationFlow() throws Exception {
         // 1. Context & Flyway schema verification
         String currentUser = jdbcTemplate.queryForObject("SELECT USER FROM DUAL", String.class);
         String currentPdb = jdbcTemplate.queryForObject("SELECT SYS_CONTEXT('USERENV','CON_NAME') FROM DUAL", String.class);
@@ -350,6 +364,212 @@ class OracleIntegrationTest {
 
             bankSyncService.disconnect(userA, bankConnA.id());
             bankSyncService.disconnect(userB, bankConnB.id());
+
+            // 13. Phase 8-3 Hardening: Real Oracle independent 2-Connection lock competition & owner verification
+            var lockConn = bankSyncService.connectMock(userA, "KAKAOBANK");
+            jdbcTemplate.update(
+                "UPDATE bank_connections SET is_mock = 0, token_expires_at = ? WHERE id = ? AND user_id = ?",
+                Timestamp.from(Instant.now().minusSeconds(60)), lockConn.id().toString(), userA.toString()
+            );
+            UUID ownerA = UUID.randomUUID();
+            UUID ownerB = UUID.randomUUID();
+
+            try (Connection cA = dataSource.getConnection(); Connection cB = dataSource.getConnection()) {
+                cA.setAutoCommit(false);
+                cB.setAutoCommit(false);
+
+                // Connection A acquires lock and COMMITS immediately (Tx 1)
+                int aClaim;
+                try (PreparedStatement ps = cA.prepareStatement(
+                    "UPDATE bank_connections SET token_refresh_lock_until = ?, token_refresh_lock_owner = ? "
+                        + "WHERE id = ? AND user_id = ? AND (token_refresh_lock_until IS NULL OR token_refresh_lock_until < CURRENT_TIMESTAMP)"
+                )) {
+                    ps.setTimestamp(1, Timestamp.from(Instant.now().plusSeconds(60)));
+                    ps.setString(2, ownerA.toString());
+                    ps.setString(3, lockConn.id().toString());
+                    ps.setString(4, userA.toString());
+                    aClaim = ps.executeUpdate();
+                }
+                cA.commit();
+                assertEquals(1, aClaim, "Connection A must acquire lock");
+
+                // Connection B sees committed lock and IMMEDIATELY gets 0 rows (no blocking, no duplicate refresh)
+                int bBlocked;
+                try (PreparedStatement ps = cB.prepareStatement(
+                    "UPDATE bank_connections SET token_refresh_lock_until = ?, token_refresh_lock_owner = ? "
+                        + "WHERE id = ? AND user_id = ? AND (token_refresh_lock_until IS NULL OR token_refresh_lock_until < CURRENT_TIMESTAMP)"
+                )) {
+                    ps.setTimestamp(1, Timestamp.from(Instant.now().plusSeconds(60)));
+                    ps.setString(2, ownerB.toString());
+                    ps.setString(3, lockConn.id().toString());
+                    ps.setString(4, userA.toString());
+                    bBlocked = ps.executeUpdate();
+                }
+                cB.commit();
+                assertEquals(0, bBlocked, "Connection B must be rejected while A holds committed lock");
+
+                // Simulate A's lease expiring -> B steals lock with ownerB
+                try (PreparedStatement ps = cA.prepareStatement(
+                    "UPDATE bank_connections SET token_refresh_lock_until = ? WHERE id = ? AND token_refresh_lock_owner = ?"
+                )) {
+                    ps.setTimestamp(1, Timestamp.from(Instant.now().minusSeconds(10)));
+                    ps.setString(2, lockConn.id().toString());
+                    ps.setString(3, ownerA.toString());
+                    ps.executeUpdate();
+                }
+                cA.commit();
+
+                int bTakeover;
+                try (PreparedStatement ps = cB.prepareStatement(
+                    "UPDATE bank_connections SET token_refresh_lock_until = ?, token_refresh_lock_owner = ? "
+                        + "WHERE id = ? AND user_id = ? AND (token_refresh_lock_until IS NULL OR token_refresh_lock_until < CURRENT_TIMESTAMP)"
+                )) {
+                    ps.setTimestamp(1, Timestamp.from(Instant.now().plusSeconds(60)));
+                    ps.setString(2, ownerB.toString());
+                    ps.setString(3, lockConn.id().toString());
+                    ps.setString(4, userA.toString());
+                    bTakeover = ps.executeUpdate();
+                }
+                cB.commit();
+                assertEquals(1, bTakeover, "Connection B must acquire expired lock");
+
+                // Late A tries to release B's lock using ownerA -> MUST affect 0 rows
+                int aLateRelease;
+                try (PreparedStatement ps = cA.prepareStatement(
+                    "UPDATE bank_connections SET token_refresh_lock_until = NULL, token_refresh_lock_owner = NULL "
+                        + "WHERE id = ? AND user_id = ? AND token_refresh_lock_owner = ?"
+                )) {
+                    ps.setString(1, lockConn.id().toString());
+                    ps.setString(2, userA.toString());
+                    ps.setString(3, ownerA.toString());
+                    aLateRelease = ps.executeUpdate();
+                }
+                cA.commit();
+                assertEquals(0, aLateRelease, "Expired ownerA must NOT release ownerB's active lock");
+
+                // Verify ownerB still owns lock
+                String curOwner = jdbcTemplate.queryForObject(
+                    "SELECT token_refresh_lock_owner FROM bank_connections WHERE id = ?",
+                    String.class, lockConn.id().toString()
+                );
+                assertEquals(ownerB.toString(), curOwner);
+
+                // B releases its own lock cleanly -> lock columns NULL
+                int bRelease;
+                try (PreparedStatement ps = cB.prepareStatement(
+                    "UPDATE bank_connections SET token_refresh_lock_until = NULL, token_refresh_lock_owner = NULL "
+                        + "WHERE id = ? AND user_id = ? AND token_refresh_lock_owner = ?"
+                )) {
+                    ps.setString(1, lockConn.id().toString());
+                    ps.setString(2, userA.toString());
+                    ps.setString(3, ownerB.toString());
+                    bRelease = ps.executeUpdate();
+                }
+                cB.commit();
+                assertEquals(1, bRelease);
+            }
+            assertNull(jdbcTemplate.queryForObject(
+                "SELECT token_refresh_lock_owner FROM bank_connections WHERE id = ?",
+                String.class, lockConn.id().toString()
+            ));
+            bankSyncService.disconnect(userA, lockConn.id());
+        } finally {
+            if (aId != null) authService.deleteUser(aId, pw);
+            if (bId != null) authService.deleteUser(bId, pw);
+        }
+    }
+
+    @Test
+    void notificationIdempotencyOnRealOracle() throws Exception {
+        String currentUser = jdbcTemplate.queryForObject("SELECT USER FROM DUAL", String.class);
+        String currentPdb = jdbcTemplate.queryForObject("SELECT SYS_CONTEXT('USERENV','CON_NAME') FROM DUAL", String.class);
+        assertEquals("MY_MONEY_APP", currentUser);
+        assertEquals("FREEPDB1", currentPdb);
+
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String emailA = "ora-idem-a-" + suffix + "@mymoney.local";
+        String emailB = "ora-idem-b-" + suffix + "@mymoney.local";
+        String pw = "IdemPass!" + suffix;
+
+        UUID aId = null;
+        UUID bId = null;
+        try {
+            aId = authService.signup(new SignupRequest("IdemA", emailA, pw)).userId();
+            bId = authService.signup(new SignupRequest("IdemB", emailB, pw)).userId();
+
+            var codeA = notificationIngestService.issuePairingCode(aId);
+            var devA = notificationIngestService.pairDevice(new DevicePairRequest(codeA.pairingCode(), "OracleTest-A"));
+            var codeB = notificationIngestService.issuePairingCode(bId);
+            var devB = notificationIngestService.pairDevice(new DevicePairRequest(codeB.pairingCode(), "OracleTest-B"));
+
+            String extSeq = "ora-seq-" + suffix;
+            var reqSeq = new IngestTransactionRequest(
+                extSeq, "KAKAOBANK", "EXPENSE", 1, LocalDate.of(2026, 12, 28), "테스트가맹점", "", "NORMAL"
+            );
+
+            // S1. Sequential duplicate external_tx_id -> INGESTED then DUPLICATE, same txId, 1 row
+            var s1a = notificationIngestService.ingestTransaction(devA.deviceToken(), reqSeq);
+            var s1b = notificationIngestService.ingestTransaction(devA.deviceToken(), reqSeq);
+            assertEquals("INGESTED", s1a.status());
+            assertEquals("DUPLICATE", s1b.status());
+            assertTrue(s1b.duplicate());
+            assertEquals(s1a.transactionId(), s1b.transactionId());
+            assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM transactions WHERE user_id = ? AND source_type = 'ANDROID_NOTIFICATION' AND external_tx_id = ?",
+                Integer.class, aId.toString(), extSeq
+            ));
+
+            // S2. Concurrent duplicate external_tx_id -> exactly 1 row, 1 INGESTED + 1 DUPLICATE
+            String extRace = "ora-race-" + suffix;
+            var reqRace = new IngestTransactionRequest(
+                extRace, "KAKAOBANK", "EXPENSE", 1, LocalDate.of(2026, 12, 28), "테스트가맹점", "", "NORMAL"
+            );
+            var start = new CountDownLatch(1);
+            var ready = new CountDownLatch(2);
+            try (var pool = Executors.newFixedThreadPool(2)) {
+                Future<IngestTransactionResponse> f1 = pool.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    return notificationIngestService.ingestTransaction(devA.deviceToken(), reqRace);
+                });
+                Future<IngestTransactionResponse> f2 = pool.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    return notificationIngestService.ingestTransaction(devA.deviceToken(), reqRace);
+                });
+                ready.await();
+                start.countDown();
+                var r1 = f1.get();
+                var r2 = f2.get();
+                assertEquals(r1.transactionId(), r2.transactionId());
+                assertEquals(1L, List.of(r1, r2).stream().filter(r -> "INGESTED".equals(r.status())).count());
+                assertEquals(1L, List.of(r1, r2).stream().filter(r -> "DUPLICATE".equals(r.status()) && r.duplicate()).count());
+            }
+            assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM transactions WHERE user_id = ? AND source_type = 'ANDROID_NOTIFICATION' AND external_tx_id = ?",
+                Integer.class, aId.toString(), extRace
+            ));
+
+            // S3. Distinct external_tx_id with identical amount/date/merchant -> separate row allowed
+            String extOther = "ora-other-" + suffix;
+            var s3 = notificationIngestService.ingestTransaction(devA.deviceToken(), new IngestTransactionRequest(
+                extOther, "KAKAOBANK", "EXPENSE", 1, LocalDate.of(2026, 12, 28), "테스트가맹점", "", "NORMAL"
+            ));
+            assertEquals("INGESTED", s3.status());
+            assertNotEquals(s1a.transactionId(), s3.transactionId());
+            assertEquals(3, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM transactions WHERE user_id = ? AND source_type = 'ANDROID_NOTIFICATION'",
+                Integer.class, aId.toString()
+            ));
+
+            // S4. Different user with identical external_tx_id -> isolated & stored separately
+            var s4 = notificationIngestService.ingestTransaction(devB.deviceToken(), reqSeq);
+            assertEquals("INGESTED", s4.status());
+            assertNotEquals(s1a.transactionId(), s4.transactionId());
+            assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM transactions WHERE user_id = ? AND source_type = 'ANDROID_NOTIFICATION' AND external_tx_id = ?",
+                Integer.class, bId.toString(), extSeq
+            ));
         } finally {
             if (aId != null) authService.deleteUser(aId, pw);
             if (bId != null) authService.deleteUser(bId, pw);
