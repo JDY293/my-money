@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      deploy_render:
+        description: 'Deploy backend to Render Free (manual approval required)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,33 +21,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  backend-ci:
-    name: Backend CI (Java 21 + PostgreSQL 16)
+  backend-h2-ci:
+    name: Backend CI (Java 21 + Unit & H2 + Build)
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: backend
-
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_DB: mymoney_test
-          POSTGRES_USER: mymoney
-          POSTGRES_PASSWORD: mymoney_ci_password
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd="pg_isready -U mymoney -d mymoney_test"
-          --health-interval=5s
-          --health-timeout=5s
-          --health-retries=10
-
     env:
-      POSTGRES_TEST_URL: jdbc:postgresql://localhost:5432/mymoney_test
-      POSTGRES_TEST_USER: mymoney
-      POSTGRES_TEST_PASSWORD: mymoney_ci_password
-      JWT_SECRET: ci-only-secret-key-with-at-least-32-characters
+      JWT_SECRET: ci-only-ephemeral-secret-key-with-at-least-32-chars
 
     steps:
       - name: Checkout
@@ -58,11 +46,104 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Run Backend Tests (H2 + Real PostgreSQL + Flyway)
-        run: ./gradlew test --no-daemon
+      - name: Run Unit and H2 Tests
+        run: >-
+          ./gradlew test
+          --tests com.mymoney.common.DbValuesTest
+          --tests com.mymoney.bank.BankIntegrationUnitTest
+          --tests com.mymoney.AuthAndIsolationTest
+          --no-daemon
 
       - name: Build Backend JAR
-        run: ./gradlew bootJar --no-daemon
+        run: ./gradlew bootJar -x test --no-daemon
+
+  backend-oracle-ci:
+    name: Backend Oracle CI (Oracle Free 23ai + Flyway)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      ORACLE_IMAGE: gvenzl/oracle-free:23-slim-faststart
+      ORACLE_CONTAINER_NAME: mymoney-oracle-ci
+      ORACLE_TEST_URL: jdbc:oracle:thin:@//localhost:1521/FREEPDB1
+      ORACLE_TEST_USERNAME: MY_MONEY_APP
+      JWT_SECRET: ci-only-ephemeral-secret-key-with-at-least-32-chars
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Start Oracle Database Free Container (Ephemeral CI Credentials)
+        run: |
+          ORACLE_SYS_PW="$(openssl rand -hex 16)"
+          ORACLE_APP_PW="$(openssl rand -hex 16)"
+          echo "::add-mask::$ORACLE_SYS_PW"
+          echo "::add-mask::$ORACLE_APP_PW"
+          echo "ORACLE_TEST_PASSWORD=$ORACLE_APP_PW" >> "$GITHUB_ENV"
+          echo "ORACLE_DB_URL=$ORACLE_TEST_URL" >> "$GITHUB_ENV"
+          echo "ORACLE_DB_USERNAME=$ORACLE_TEST_USERNAME" >> "$GITHUB_ENV"
+          echo "ORACLE_DB_PASSWORD=$ORACLE_APP_PW" >> "$GITHUB_ENV"
+
+          docker run -d --name "$ORACLE_CONTAINER_NAME" \
+            -p 1521:1521 \
+            -e ORACLE_PASSWORD="$ORACLE_SYS_PW" \
+            -e APP_USER="$ORACLE_TEST_USERNAME" \
+            -e APP_USER_PASSWORD="$ORACLE_APP_PW" \
+            "$ORACLE_IMAGE"
+
+      - name: Wait for Oracle FREEPDB1 Health Check
+        run: |
+          for i in $(seq 1 48); do
+            if docker exec "$ORACLE_CONTAINER_NAME" healthcheck.sh >/dev/null 2>&1; then
+              echo "Oracle Database Free is healthy (attempt $i)."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Oracle Database Free failed health check."
+          docker logs "$ORACLE_CONTAINER_NAME" | tail -n 80
+          exit 1
+
+      - name: Run Oracle Integration Tests and Flyway V1/V2 Validation
+        run: ./gradlew test --tests com.mymoney.OracleIntegrationTest --no-daemon
+
+      - name: Verify OracleIntegrationTest Executed Without Skip
+        run: |
+          python3 - <<'EOF'
+          import os, sys, xml.etree.ElementTree as ET
+          xml_path = "build/test-results/test/TEST-com.mymoney.OracleIntegrationTest.xml"
+          if not os.path.isfile(xml_path):
+              print(f"ERROR: Missing Oracle JUnit XML: {xml_path}", file=sys.stderr)
+              sys.exit(1)
+          root = ET.parse(xml_path).getroot()
+          tests = int(root.attrib.get("tests", "0"))
+          skipped = int(root.attrib.get("skipped", "0"))
+          failures = int(root.attrib.get("failures", "0"))
+          errors = int(root.attrib.get("errors", "0"))
+          print(f"OracleIntegrationTest XML: tests={tests}, skipped={skipped}, failures={failures}, errors={errors}")
+          if tests < 1 or skipped != 0 or failures != 0 or errors != 0:
+              print("ERROR: OracleIntegrationTest did not satisfy execution requirements.", file=sys.stderr)
+              sys.exit(1)
+          EOF
+
+      - name: Cleanup Ephemeral Oracle Container
+        if: always()
+        run: |
+          docker rm -f "$ORACLE_CONTAINER_NAME" >/dev/null 2>&1 || true
 
   frontend-ci:
     name: Frontend CI (React + TypeScript + Vite)
@@ -93,11 +174,11 @@ jobs:
 
   ci-gate:
     name: Integration Gate
-    needs: [backend-ci, frontend-ci]
+    needs: [backend-h2-ci, backend-oracle-ci, frontend-ci]
     runs-on: ubuntu-latest
     steps:
-      - name: All CI checks passed
-        run: echo "Backend CI and Frontend CI both passed."
+      - name: All required CI checks passed
+        run: echo "Backend H2/Build, Backend Oracle Integration (Flyway V1/V2), and Frontend CI all passed."
 
   deploy-github-pages:
     name: Deploy Frontend (GitHub Pages)
@@ -148,9 +229,9 @@ jobs:
         uses: actions/deploy-pages@v4
 
   deploy-render-backend:
-    name: Deploy Backend (Render Free)
+    name: Deploy Backend (Render Free - Manual Approval)
     needs: [ci-gate]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.deploy_render == true
     runs-on: ubuntu-latest
     env:
       RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
