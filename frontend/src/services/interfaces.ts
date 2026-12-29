@@ -5,6 +5,8 @@ import type {
   Budget,
   Category,
   ConsentItem,
+  ConsentSubmission,
+  CurrentPoliciesInfo,
   DashboardSummary,
   Frequency,
   RecurringOccurrence,
@@ -15,6 +17,7 @@ import type {
   Transaction,
   TransactionFilter,
   TxType,
+  UserConsentsInfo,
   UserProfile,
   UserSession,
 } from '../types/domain';
@@ -22,7 +25,12 @@ import type {
 export interface AuthService {
   getCurrentUser(): Promise<UserProfile | null>;
   login(email: string, password: string): Promise<UserProfile>;
-  signup(input: { displayName: string; email: string; password: string }): Promise<{
+  signup(input: {
+    displayName: string;
+    email: string;
+    password: string;
+    consents?: ConsentSubmission[];
+  }): Promise<{
     email: string;
     emailSent?: boolean;
     emailStatus?: string;
@@ -45,6 +53,9 @@ export interface AuthService {
   revokeOtherSessions(): Promise<void>;
   getConsents(): Promise<ConsentItem[]>;
   updateConsent(consentId: string, agreed: boolean): Promise<ConsentItem[]>;
+  getCurrentPolicies(): Promise<CurrentPoliciesInfo>;
+  getUserConsents(): Promise<UserConsentsInfo>;
+  submitConsents(source: 'SETTINGS' | 'RECONSENT', consents: ConsentSubmission[]): Promise<UserConsentsInfo>;
   exportUserJson(): Promise<string>;
   importUserJsonSafely(jsonText: string): Promise<{ insertedCount: number; skippedCount: number }>;
   withdrawAccount(password: string): Promise<void>;

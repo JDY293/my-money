@@ -107,6 +107,13 @@ class OAuthTokenRefreshTest {
                 status VARCHAR(32) NOT NULL,
                 created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
             );
+            CREATE TABLE user_consents (
+                id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                consent_code VARCHAR(64) NOT NULL, policy_version VARCHAR(32) NOT NULL,
+                action VARCHAR(16) NOT NULL, source VARCHAR(16) NOT NULL,
+                occurred_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL
+            );
             CREATE TABLE categories (
                 id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 name VARCHAR(64) NOT NULL, tx_type VARCHAR(16) NOT NULL, color VARCHAR(16) NOT NULL,

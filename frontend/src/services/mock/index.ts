@@ -227,6 +227,78 @@ export function createMockServices(): ServiceContainer {
         );
         return [...mockDb.consents];
       },
+      async getCurrentPolicies() {
+        return {
+          operatorType: 'INDIVIDUAL',
+          operatorName: '정동윤',
+          serviceScope: '본인 및 초대 사용자 대상 제한적 베타',
+          privacyContactEmail: '',
+          privacyContactConfigured: false,
+          emailSendLogRetentionDays: 90,
+          trashRetentionDays: 30,
+          policies: [
+            {
+              code: 'TERMS_OF_SERVICE',
+              title: '서비스 이용약관',
+              version: '1.0',
+              effectiveDate: '2026-12-29',
+              required: true,
+              summary: 'MY-MONEY 제한적 베타 서비스 이용 조건 및 책임 범위',
+              path: '/terms',
+            },
+            {
+              code: 'PRIVACY_POLICY_ACKNOWLEDGEMENT',
+              title: '개인정보 처리방침',
+              version: '1.0',
+              effectiveDate: '2026-12-29',
+              required: true,
+              summary: '회원 식별, 이메일 인증, 가계부 및 기기 연동 정보의 처리·보유·파기 기준',
+              path: '/privacy',
+            },
+          ],
+        };
+      },
+      async getUserConsents() {
+        const current = mockDb.consents
+          .filter((c) => c.required)
+          .map((c) => ({
+            code: c.code,
+            title: c.title,
+            version: c.version.replace(/^v/, ''),
+            required: c.required,
+            agreed: c.agreed,
+            agreedAt: c.agreedAt,
+            source: 'SIGNUP',
+            summary: c.summary,
+            path: c.code === 'TERMS_OF_SERVICE' ? '/terms' : '/privacy',
+          }));
+        return {
+          requiresReconsent: current.some((c) => c.required && !c.agreed),
+          privacyContactEmail: '',
+          privacyContactConfigured: false,
+          current,
+          history: current
+            .filter((c) => c.agreed && c.agreedAt)
+            .map((c) => ({
+              id: `evt_${c.code}`,
+              consentCode: c.code,
+              policyVersion: c.version,
+              action: 'AGREED' as const,
+              source: 'SIGNUP' as const,
+              occurredAt: c.agreedAt!,
+            })),
+        };
+      },
+      async submitConsents(source, consents) {
+        const nowIso = new Date().toISOString();
+        mockDb.consents = mockDb.consents.map((c) => {
+          const hit = consents.find((item) => item.consentCode === c.code);
+          return hit && hit.action === 'AGREED'
+            ? { ...c, agreed: true, agreedAt: nowIso, source }
+            : c;
+        });
+        return this.getUserConsents();
+      },
       async exportUserJson() {
         return JSON.stringify(
           {

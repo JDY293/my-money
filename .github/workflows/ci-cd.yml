@@ -53,6 +53,7 @@ jobs:
           --tests com.mymoney.bank.BankIntegrationUnitTest
           --tests com.mymoney.auth.EmailConfigBindingTest
           --tests com.mymoney.auth.EmailVerificationTest
+          --tests com.mymoney.policy.PolicyAndRetentionTest
           --tests com.mymoney.AuthAndIsolationTest
           --no-daemon
 

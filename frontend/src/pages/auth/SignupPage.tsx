@@ -13,7 +13,6 @@ export const SignupPage: React.FC = () => {
   const [passwordConfirm, setPasswordConfirm] = useState('');
   const [agreeTos, setAgreeTos] = useState(false);
   const [agreePrivacy, setAgreePrivacy] = useState(false);
-  const [agreeMarketing, setAgreeMarketing] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -35,7 +34,15 @@ export const SignupPage: React.FC = () => {
     if (!validate()) return;
     setLoading(true);
     try {
-      const res = await services.auth.signup({ displayName, email, password });
+      const res = await services.auth.signup({
+        displayName,
+        email,
+        password,
+        consents: [
+          { consentCode: 'TERMS_OF_SERVICE', policyVersion: '1.0', action: 'AGREED' },
+          { consentCode: 'PRIVACY_POLICY_ACKNOWLEDGEMENT', policyVersion: '1.0', action: 'AGREED' },
+        ],
+      });
       const qs = new URLSearchParams({ email: res.email });
       if (res.emailStatus) qs.set('status', res.emailStatus);
       navigate(`/verify-email?${qs.toString()}`);
@@ -111,15 +118,23 @@ export const SignupPage: React.FC = () => {
         <div className="stack-sm" style={{ paddingTop: 4 }}>
           <label className="checkbox-row">
             <input type="checkbox" checked={agreeTos} onChange={(e) => setAgreeTos(e.target.checked)} />
-            <span>[필수] 서비스 이용약관 동의</span>
+            <span>
+              [필수]{' '}
+              <Link to="/terms" className="text-primary-color font-semibold" style={{ textDecoration: 'underline' }}>
+                서비스 이용약관 (v1.0)
+              </Link>
+              {' '}동의
+            </span>
           </label>
           <label className="checkbox-row">
             <input type="checkbox" checked={agreePrivacy} onChange={(e) => setAgreePrivacy(e.target.checked)} />
-            <span>[필수] 개인정보 수집 및 이용 동의</span>
-          </label>
-          <label className="checkbox-row">
-            <input type="checkbox" checked={agreeMarketing} onChange={(e) => setAgreeMarketing(e.target.checked)} />
-            <span>[선택] 서비스 소식 및 혜택 알림 동의</span>
+            <span>
+              [필수]{' '}
+              <Link to="/privacy" className="text-primary-color font-semibold" style={{ textDecoration: 'underline' }}>
+                개인정보 처리방침 (v1.0)
+              </Link>
+              {' '}확인 및 동의
+            </span>
           </label>
           {errors.terms && <span className="field-error">{errors.terms}</span>}
         </div>

@@ -1,9 +1,11 @@
 package com.mymoney.auth;
 
+import com.mymoney.policy.PolicyDtos.ConsentSubmissionDto;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 public final class AuthDtos {
@@ -12,8 +14,13 @@ public final class AuthDtos {
     public record SignupRequest(
         @NotBlank(message = "이름을 입력해 주세요.") @Size(min = 2, max = 100) String displayName,
         @NotBlank(message = "이메일을 입력해 주세요.") @Email(message = "올바른 이메일 형식이 아닙니다.") String email,
-        @NotBlank(message = "비밀번호를 입력해 주세요.") @Size(min = 8, max = 100, message = "비밀번호는 8자 이상이어야 합니다.") String password
-    ) {}
+        @NotBlank(message = "비밀번호를 입력해 주세요.") @Size(min = 8, max = 100, message = "비밀번호는 8자 이상이어야 합니다.") String password,
+        List<ConsentSubmissionDto> consents
+    ) {
+        public SignupRequest(String displayName, String email, String password) {
+            this(displayName, email, password, null);
+        }
+    }
 
     public record SignupResponse(
         UUID userId,

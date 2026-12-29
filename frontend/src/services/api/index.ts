@@ -4,6 +4,7 @@ import type {
   BankConnection,
   Budget,
   Category,
+  CurrentPoliciesInfo,
   DashboardSummary,
   ImportCandidateRow,
   ImportCommitResult,
@@ -14,6 +15,7 @@ import type {
   SyncLog,
   Transaction,
   TransactionFilter,
+  UserConsentsInfo,
   UserProfile,
 } from '../../types/domain';
 import type { ServiceContainer } from '../interfaces';
@@ -151,10 +153,34 @@ export function createApiServices(): ServiceContainer {
         throw new Error('세션 일괄 해제 API는 다음 단계에서 연결됩니다.');
       },
       async getConsents() {
-        return [];
+        const res = await apiRequest<UserConsentsInfo>('/users/me/consents');
+        return res.current.map((c) => ({
+          id: c.code,
+          code: c.code,
+          title: c.title,
+          version: `v${c.version}`,
+          required: c.required,
+          agreed: c.agreed,
+          agreedAt: c.agreedAt,
+          summary: c.summary,
+          source: c.source,
+          path: c.path,
+        }));
       },
       async updateConsent() {
-        return [];
+        throw new Error('필수 약관 철회는 회원 탈퇴를 통해 처리됩니다.');
+      },
+      async getCurrentPolicies() {
+        return apiRequest<CurrentPoliciesInfo>('/policies/current');
+      },
+      async getUserConsents() {
+        return apiRequest<UserConsentsInfo>('/users/me/consents');
+      },
+      async submitConsents(source, consents) {
+        return apiRequest<UserConsentsInfo>('/users/me/consents', {
+          method: 'POST',
+          body: JSON.stringify({ source, consents }),
+        });
       },
       async exportUserJson() {
         const [accounts, categories, transactions, savingsGoals] = await Promise.all([

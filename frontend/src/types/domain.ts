@@ -43,6 +43,62 @@ export interface ConsentItem {
   agreed: boolean;
   agreedAt: string | null;
   summary: string;
+  source?: string | null;
+  path?: string;
+}
+
+export interface PolicyDocumentInfo {
+  code: string;
+  title: string;
+  version: string;
+  effectiveDate: string;
+  required: boolean;
+  summary: string;
+  path: string;
+}
+
+export interface CurrentPoliciesInfo {
+  operatorType: string;
+  operatorName: string;
+  serviceScope: string;
+  privacyContactEmail: string;
+  privacyContactConfigured: boolean;
+  emailSendLogRetentionDays: number;
+  trashRetentionDays: number;
+  policies: PolicyDocumentInfo[];
+}
+
+export interface ConsentEventItem {
+  id: string;
+  consentCode: string;
+  policyVersion: string;
+  action: 'AGREED' | 'WITHDRAWN';
+  source: 'SIGNUP' | 'SETTINGS' | 'RECONSENT';
+  occurredAt: string;
+}
+
+export interface ConsentSubmission {
+  consentCode: string;
+  policyVersion: string;
+  action: 'AGREED' | 'WITHDRAWN';
+}
+
+export interface UserConsentsInfo {
+  requiresReconsent: boolean;
+  privacyContactEmail: string;
+  privacyContactConfigured: boolean;
+  current: Array<{
+    code: string;
+    title: string;
+    version: string;
+    required: boolean;
+    agreed: boolean;
+    agreedAt: string | null;
+    source: string | null;
+    summary: string;
+    path: string;
+  }>;
+  history: ConsentEventItem[];
 }
 
 export interface Account {
