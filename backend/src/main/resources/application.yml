@@ -8,11 +8,30 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+  mail:
+    host: ${MAIL_HOST:}
+    port: ${MAIL_PORT:587}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
+    default-encoding: UTF-8
+    properties:
+      mail:
+        smtp:
+          auth: ${MAIL_SMTP_AUTH:true}
+          starttls:
+            enable: ${MAIL_SMTP_STARTTLS:true}
+            required: ${MAIL_SMTP_STARTTLS_REQUIRED:true}
+          ssl:
+            enable: ${MAIL_SMTP_SSL:false}
+          connectiontimeout: ${MAIL_CONNECTION_TIMEOUT:5000}
+          timeout: ${MAIL_TIMEOUT:10000}
+          writetimeout: ${MAIL_WRITE_TIMEOUT:10000}
 
 server:
   port: ${PORT:8080}
 
 app:
+  public-url: ${APP_PUBLIC_URL:https://jdy293.github.io/my-money}
   jwt:
     # Set JWT_SECRET in production (minimum 32 bytes / 256 bits)
     secret: ${JWT_SECRET:dev-only-insecure-secret-change-in-production-32bytes-min}
@@ -25,5 +44,9 @@ app:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173}
   email:
     provider-configured: ${EMAIL_PROVIDER_CONFIGURED:false}
+    from: ${MAIL_FROM:}
+    resend-cooldown-seconds: ${EMAIL_RESEND_COOLDOWN_SECONDS:60}
+    resend-email-max-per-hour: ${EMAIL_RESEND_EMAIL_MAX_PER_HOUR:5}
+    resend-ip-max-per-hour: ${EMAIL_RESEND_IP_MAX_PER_HOUR:20}
   bank:
     mock-enabled: ${BANK_MOCK_ENABLED:false}

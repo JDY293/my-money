@@ -26,6 +26,17 @@ public final class AuthDtos {
 
     public record VerifyEmailRequest(@NotBlank String token) {}
 
+    public record ResendVerificationRequest(
+        @NotBlank(message = "이메일을 입력해 주세요.") @Email(message = "올바른 이메일 형식이 아닙니다.") String email
+    ) {}
+
+    public record ResendVerificationResponse(
+        boolean emailSent,
+        String status,
+        String message,
+        long retryAfterSeconds
+    ) {}
+
     public record LoginRequest(
         @NotBlank @Email String email,
         @NotBlank String password,

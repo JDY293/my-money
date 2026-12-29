@@ -81,12 +81,15 @@ public class DbValues {
         return toUuid(rs.getObject(column));
     }
 
-    public static boolean getBool(ResultSet rs, String column) throws SQLException {
-        Object raw = rs.getObject(column);
+    public static boolean toBool(Object raw) {
         if (raw == null) return false;
         if (raw instanceof Boolean b) return b;
         if (raw instanceof Number n) return n.intValue() != 0;
         throw new IllegalArgumentException("Unsupported boolean column value type: " + raw.getClass().getName());
+    }
+
+    public static boolean getBool(ResultSet rs, String column) throws SQLException {
+        return toBool(rs.getObject(column));
     }
 
     public static Instant toInstant(Object value) {

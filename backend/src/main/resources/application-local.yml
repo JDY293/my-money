@@ -35,4 +35,4 @@ app:
     kftc:
       redirect-uri: ${KFTC_REDIRECT_URI:http://localhost:18080/api/banks/oauth/callback}
   email:
-    provider-configured: false
+    provider-configured: ${EMAIL_PROVIDER_CONFIGURED:false}

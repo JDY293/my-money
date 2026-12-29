@@ -51,6 +51,8 @@ jobs:
           ./gradlew test
           --tests com.mymoney.common.DbValuesTest
           --tests com.mymoney.bank.BankIntegrationUnitTest
+          --tests com.mymoney.auth.EmailConfigBindingTest
+          --tests com.mymoney.auth.EmailVerificationTest
           --tests com.mymoney.AuthAndIsolationTest
           --no-daemon
 

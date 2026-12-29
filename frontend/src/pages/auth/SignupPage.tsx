@@ -36,7 +36,9 @@ export const SignupPage: React.FC = () => {
     setLoading(true);
     try {
       const res = await services.auth.signup({ displayName, email, password });
-      navigate(`/verify-email?email=${encodeURIComponent(res.email)}`);
+      const qs = new URLSearchParams({ email: res.email });
+      if (res.emailStatus) qs.set('status', res.emailStatus);
+      navigate(`/verify-email?${qs.toString()}`);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : '회원가입 처리 중 오류가 발생했습니다.');
     } finally {

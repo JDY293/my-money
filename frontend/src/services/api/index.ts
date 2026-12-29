@@ -17,7 +17,7 @@ import type {
   UserProfile,
 } from '../../types/domain';
 import type { ServiceContainer } from '../interfaces';
-import { apiRequest, getAccessToken, setAccessToken, tryRefreshToken } from './httpClient';
+import { ApiError, apiRequest, getAccessToken, setAccessToken, tryRefreshToken } from './httpClient';
 
 function buildTxQuery(filter?: TransactionFilter): string {
   const qs = new URLSearchParams();
@@ -62,18 +62,54 @@ export function createApiServices(): ServiceContainer {
         return res.user;
       },
       async signup(input) {
-        const res = await apiRequest<{ email: string }>('/auth/signup', {
+        const res = await apiRequest<{
+          email: string;
+          emailSent?: boolean;
+          emailStatus?: string;
+          message?: string;
+        }>('/auth/signup', {
           method: 'POST',
           body: JSON.stringify(input),
         });
-        return { email: res.email };
+        return {
+          email: res.email,
+          emailSent: res.emailSent,
+          emailStatus: res.emailStatus,
+          message: res.message,
+        };
       },
       async verifyEmail(token) {
-        const res = await apiRequest<{ message: string; status: string }>('/auth/verify-email', {
+        try {
+          const res = await apiRequest<{ message: string; status: string }>('/auth/verify-email', {
+            method: 'POST',
+            body: JSON.stringify({ token }),
+          });
+          return {
+            verified: res.status === 'VERIFIED' || res.status === 'ALREADY_VERIFIED',
+            status: res.status,
+            message: res.message,
+          };
+        } catch (err) {
+          if (err instanceof ApiError) {
+            return { verified: false, status: err.code, message: err.message };
+          }
+          return {
+            verified: false,
+            status: 'INVALID_TOKEN',
+            message: '인증 링크 확인 중 오류가 발생했습니다.',
+          };
+        }
+      },
+      async resendVerification(email) {
+        return apiRequest<{
+          emailSent: boolean;
+          status: string;
+          message: string;
+          retryAfterSeconds: number;
+        }>('/auth/resend-verification', {
           method: 'POST',
-          body: JSON.stringify({ token }),
+          body: JSON.stringify({ email }),
         });
-        return { verified: res.status === 'VERIFIED', message: res.message };
       },
       async requestPasswordReset(email) {
         const res = await apiRequest<{ message: string }>('/auth/forgot-password', {

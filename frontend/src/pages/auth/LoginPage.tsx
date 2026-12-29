@@ -5,6 +5,7 @@ import { AuthLayout } from '../../components/layout/AuthLayout';
 import { Button } from '../../components/ui';
 import { useApp } from '../../context/AppContext';
 import { services } from '../../services';
+import { ApiError } from '../../services/api/httpClient';
 import { isValidEmail } from '../../utils/format';
 
 export const LoginPage: React.FC = () => {
@@ -21,6 +22,7 @@ export const LoginPage: React.FC = () => {
   const [showPw, setShowPw] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [error, setError] = useState('');
+  const [unverifiedEmail, setUnverifiedEmail] = useState('');
   const [loading, setLoading] = useState(false);
 
   if (!authLoading && currentUser) {
@@ -30,6 +32,7 @@ export const LoginPage: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setUnverifiedEmail('');
     if (!isValidEmail(email)) {
       setError('올바른 이메일 형식을 입력해 주세요.');
       return;
@@ -48,6 +51,9 @@ export const LoginPage: React.FC = () => {
       );
       navigate(safeNext, { replace: true });
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'EMAIL_NOT_VERIFIED') {
+        setUnverifiedEmail(email.trim());
+      }
       setError(err instanceof Error ? err.message : '로그인에 실패했습니다.');
     } finally {
       setLoading(false);
@@ -66,7 +72,18 @@ export const LoginPage: React.FC = () => {
       <form className="stack-md" onSubmit={handleSubmit} noValidate>
         {error && (
           <div className="banner banner-danger" role="alert">
-            {error}
+            <div>{error}</div>
+            {unverifiedEmail && (
+              <div style={{ marginTop: 6 }}>
+                <Link
+                  to={`/verify-email?email=${encodeURIComponent(unverifiedEmail)}`}
+                  className="font-semibold"
+                  style={{ color: 'inherit', textDecoration: 'underline' }}
+                >
+                  인증 메일 재발송 화면으로 이동
+                </Link>
+              </div>
+            )}
           </div>
         )}
         <div className="field">

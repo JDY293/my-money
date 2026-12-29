@@ -60,6 +60,23 @@ $env:SPRING_PROFILES_ACTIVE = if ($BindTailscale) { "local,tailscale" } else { "
 $env:TAILSCALE_BIND_IP = $bindAddr
 $env:SERVER_PORT = "$Port"
 
+# 4. Forward optional SMTP / Email verification env vars from Windows User scope (never print values!)
+$emailEnvKeys = @(
+    "EMAIL_PROVIDER_CONFIGURED",
+    "MAIL_HOST",
+    "MAIL_PORT",
+    "MAIL_USERNAME",
+    "MAIL_PASSWORD",
+    "MAIL_FROM",
+    "APP_PUBLIC_URL"
+)
+foreach ($k in $emailEnvKeys) {
+    $v = [Environment]::GetEnvironmentVariable($k, "User")
+    if (-not [string]::IsNullOrEmpty($v)) {
+        [Environment]::SetEnvironmentVariable($k, $v, "Process")
+    }
+}
+
 Write-Host "[INFO] Starting MY-MONEY Backend strictly on http://${bindAddr}:${Port} (profiles: $env:SPRING_PROFILES_ACTIVE)"
 Write-Host "[INFO] Health check URL: http://${bindAddr}:${Port}/api/banks"
 Set-Location (Join-Path $PSScriptRoot "..\backend")

@@ -156,13 +156,36 @@ export function createMockServices(): ServiceContainer {
       },
       async signup({ displayName, email }) {
         if (!displayName.trim() || !email.trim()) throw new Error('필수 항목을 입력해 주세요.');
-        return { email: email.trim() };
+        return {
+          email: email.trim(),
+          emailSent: false,
+          emailStatus: 'DEV_STUB_NOT_SENT',
+          message: '개발 Mock 모드: 실제 이메일은 발송되지 않습니다.',
+        };
       },
       async verifyEmail(token) {
-        if (!token || token === 'expired') {
-          return { verified: false, message: '인증 링크가 만료되었거나 유효하지 않습니다.' };
+        if (!token || token === 'invalid') {
+          return { verified: false, status: 'INVALID_TOKEN', message: '유효하지 않은 인증 링크입니다.' };
         }
-        return { verified: true, message: '[Mock] 이메일 인증 확인 화면 테스트가 완료되었습니다.' };
+        if (token === 'expired') {
+          return { verified: false, status: 'TOKEN_EXPIRED', message: '인증 링크가 만료되었습니다.' };
+        }
+        if (token === 'used') {
+          return { verified: false, status: 'TOKEN_USED', message: '이미 사용된 인증 링크입니다.' };
+        }
+        if (token === 'already') {
+          return { verified: true, status: 'ALREADY_VERIFIED', message: '이미 인증된 이메일입니다.' };
+        }
+        return { verified: true, status: 'VERIFIED', message: '[Mock] 이메일 인증 확인 화면 테스트가 완료되었습니다.' };
+      },
+      async resendVerification(email) {
+        if (!email.trim()) throw new Error('이메일을 입력해 주세요.');
+        return {
+          emailSent: false,
+          status: 'DEV_STUB_NOT_SENT',
+          message: '개발 Mock 모드: 실제 이메일은 발송되지 않습니다.',
+          retryAfterSeconds: 60,
+        };
       },
       async requestPasswordReset() {
         return { message: '입력하신 이메일로 계정 확인 시 재설정 안내가 발송됩니다. (개발 환경 Mock)' };

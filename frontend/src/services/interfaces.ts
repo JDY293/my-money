@@ -22,8 +22,19 @@ import type {
 export interface AuthService {
   getCurrentUser(): Promise<UserProfile | null>;
   login(email: string, password: string): Promise<UserProfile>;
-  signup(input: { displayName: string; email: string; password: string }): Promise<{ email: string }>;
-  verifyEmail(token: string): Promise<{ verified: boolean; message: string }>;
+  signup(input: { displayName: string; email: string; password: string }): Promise<{
+    email: string;
+    emailSent?: boolean;
+    emailStatus?: string;
+    message?: string;
+  }>;
+  verifyEmail(token: string): Promise<{ verified: boolean; status: string; message: string }>;
+  resendVerification(email: string): Promise<{
+    emailSent: boolean;
+    status: string;
+    message: string;
+    retryAfterSeconds: number;
+  }>;
   requestPasswordReset(email: string): Promise<{ message: string }>;
   resetPassword(token: string, newPassword: string): Promise<{ message: string }>;
   logout(): Promise<void>;

@@ -4,6 +4,7 @@ import com.mymoney.auth.AuthDtos.AuthTokenResponse;
 import com.mymoney.auth.AuthDtos.ForgotPasswordRequest;
 import com.mymoney.auth.AuthDtos.LoginRequest;
 import com.mymoney.auth.AuthDtos.MessageResponse;
+import com.mymoney.auth.AuthDtos.ResendVerificationResponse;
 import com.mymoney.auth.AuthDtos.ResetPasswordRequest;
 import com.mymoney.auth.AuthDtos.SignupRequest;
 import com.mymoney.auth.AuthDtos.SignupResponse;
@@ -56,7 +57,13 @@ public class AuthService {
 
     @Transactional
     public SignupResponse signup(SignupRequest req) {
+        return signup(req, "unknown");
+    }
+
+    @Transactional
+    public SignupResponse signup(SignupRequest req, String clientIp) {
         String email = req.email().trim().toLowerCase();
+        String safeIp = normalizeIp(clientIp);
         Integer exists = jdbc.queryForObject(
             "SELECT COUNT(*) FROM users WHERE email = :email",
             Map.of("email", email),
@@ -89,9 +96,16 @@ public class AuthService {
 
         String rawVerifyToken = createVerificationToken(userId, "EMAIL_VERIFY", VERIFY_TOKEN_TTL_SECONDS);
         var delivery = emailDelivery.sendVerification(email, rawVerifyToken);
-        String msg = delivery.sent()
-            ? "인증 이메일이 발송되었습니다."
-            : "회원가입이 완료되었으나 이메일 발송 서버가 설정되지 않아 인증 메일은 발송되지 않았습니다.";
+        recordEmailSendLog(userId, email, safeIp, "EMAIL_VERIFY", toLogStatus(delivery.status()));
+
+        String msg;
+        if (delivery.sent()) {
+            msg = "인증 이메일이 발송되었습니다. 받은 편지함을 확인해 주세요.";
+        } else if ("EMAIL_SEND_FAILED".equals(delivery.status())) {
+            msg = "회원가입은 완료되었으나 인증 메일 발송에 실패했습니다. 잠시 후 인증 메일 재발송을 시도해 주세요.";
+        } else {
+            msg = "회원가입이 완료되었으나 이메일 발송 서버가 설정되지 않아 인증 메일은 발송되지 않았습니다.";
+        }
 
         return new SignupResponse(userId, email, delivery.sent(), delivery.status(), msg, delivery.devOnlyToken());
     }
@@ -99,11 +113,145 @@ public class AuthService {
     @Transactional
     public MessageResponse verifyEmail(String rawToken) {
         UUID userId = consumeVerificationToken(rawToken, "EMAIL_VERIFY");
+        Object alreadyVerifiedRaw = jdbc.queryForObject(
+            "SELECT email_verified FROM users WHERE id = :id",
+            Map.of("id", dbValues.idParam(userId)),
+            Object.class
+        );
+        if (DbValues.toBool(alreadyVerifiedRaw)) {
+            return new MessageResponse("이미 인증된 이메일입니다. 바로 로그인할 수 있습니다.", "ALREADY_VERIFIED");
+        }
         jdbc.update(
             "UPDATE users SET email_verified = :emailVerified, updated_at = CURRENT_TIMESTAMP WHERE id = :id",
             Map.of("id", dbValues.idParam(userId), "emailVerified", dbValues.boolParam(true))
         );
         return new MessageResponse("이메일 인증이 완료되었습니다.", "VERIFIED");
+    }
+
+    @Transactional
+    public ResendVerificationResponse resendVerification(String rawEmail, String clientIp) {
+        String email = rawEmail.trim().toLowerCase();
+        String safeIp = normalizeIp(clientIp);
+        Instant now = Instant.now();
+        int cooldownSeconds = properties.email().effectiveCooldownSeconds();
+        int emailMaxPerHour = properties.email().effectiveEmailMaxPerHour();
+        int ipMaxPerHour = properties.email().effectiveIpMaxPerHour();
+
+        // 1. IP hourly limit check
+        Instant oneHourAgo = now.minusSeconds(3600);
+        Integer ipCount = jdbc.queryForObject(
+            """
+            SELECT COUNT(*) FROM email_verification_send_logs
+            WHERE client_ip = :ip AND send_type = 'EMAIL_VERIFY' AND created_at >= :since
+            """,
+            new MapSqlParameterSource()
+                .addValue("ip", safeIp)
+                .addValue("since", Timestamp.from(oneHourAgo)),
+            Integer.class
+        );
+        if (ipCount != null && ipCount >= ipMaxPerHour) {
+            throw new ApiException(
+                HttpStatus.TOO_MANY_REQUESTS,
+                "RESEND_IP_RATE_LIMITED",
+                "요청 횟수가 너무 많습니다. 잠시 후 다시 시도해 주세요."
+            );
+        }
+
+        // 2. Email cooldown check (60s)
+        Instant cooldownSince = now.minusSeconds(cooldownSeconds);
+        List<Map<String, Object>> recentEmailLogs = jdbc.queryForList(
+            """
+            SELECT created_at FROM email_verification_send_logs
+            WHERE email = :email AND send_type = 'EMAIL_VERIFY' AND created_at >= :since
+            ORDER BY created_at DESC
+            """,
+            new MapSqlParameterSource()
+                .addValue("email", email)
+                .addValue("since", Timestamp.from(cooldownSince))
+        );
+        if (!recentEmailLogs.isEmpty()) {
+            Instant lastSent = DbValues.toInstant(recentEmailLogs.get(0).get("created_at"));
+            long elapsed = Math.max(0, now.getEpochSecond() - lastSent.getEpochSecond());
+            long remain = Math.max(1, cooldownSeconds - elapsed);
+            throw new ApiException(
+                HttpStatus.TOO_MANY_REQUESTS,
+                "RESEND_COOLDOWN",
+                remain + "초 후 다시 발송을 요청할 수 있습니다."
+            );
+        }
+
+        // 3. Email hourly limit check
+        Integer emailCount = jdbc.queryForObject(
+            """
+            SELECT COUNT(*) FROM email_verification_send_logs
+            WHERE email = :email AND send_type = 'EMAIL_VERIFY' AND created_at >= :since
+            """,
+            new MapSqlParameterSource()
+                .addValue("email", email)
+                .addValue("since", Timestamp.from(oneHourAgo)),
+            Integer.class
+        );
+        if (emailCount != null && emailCount >= emailMaxPerHour) {
+            throw new ApiException(
+                HttpStatus.TOO_MANY_REQUESTS,
+                "RESEND_RATE_LIMITED",
+                "시간당 인증 메일 재발송 한도를 초과했습니다. 잠시 후 다시 시도해 주세요."
+            );
+        }
+
+        List<Map<String, Object>> users = jdbc.queryForList(
+            "SELECT id, email_verified, status FROM users WHERE email = :email",
+            Map.of("email", email)
+        );
+        if (users.isEmpty()) {
+            // Avoid leaking account existence while logging attempt for rate-limit enforcement
+            recordEmailSendLog(null, email, safeIp, "EMAIL_VERIFY", "NOT_CONFIGURED");
+            return new ResendVerificationResponse(
+                false,
+                "RESEND_ACCEPTED",
+                "가입된 미인증 이메일인 경우 인증 메일이 발송됩니다.",
+                cooldownSeconds
+            );
+        }
+
+        Map<String, Object> user = users.get(0);
+        UUID userId = DbValues.toUuid(user.get("id"));
+        boolean verified = DbValues.toBool(user.get("email_verified"));
+        if (verified) {
+            return new ResendVerificationResponse(
+                false,
+                "ALREADY_VERIFIED",
+                "이미 인증된 이메일입니다. 바로 로그인할 수 있습니다.",
+                0
+            );
+        }
+
+        String rawToken = createVerificationToken(userId, "EMAIL_VERIFY", VERIFY_TOKEN_TTL_SECONDS);
+        var delivery = emailDelivery.sendVerification(email, rawToken);
+        recordEmailSendLog(userId, email, safeIp, "EMAIL_VERIFY", toLogStatus(delivery.status()));
+
+        if (delivery.sent()) {
+            return new ResendVerificationResponse(
+                true,
+                "SENT",
+                "인증 이메일을 다시 발송했습니다. 받은 편지함을 확인해 주세요.",
+                cooldownSeconds
+            );
+        }
+        if ("EMAIL_SEND_FAILED".equals(delivery.status())) {
+            return new ResendVerificationResponse(
+                false,
+                "EMAIL_SEND_FAILED",
+                "인증 메일 발송에 실패했습니다. 잠시 후 다시 시도해 주세요.",
+                cooldownSeconds
+            );
+        }
+        return new ResendVerificationResponse(
+            false,
+            delivery.status(),
+            "이메일 발송 서버가 설정되지 않아 인증 메일은 발송되지 않았습니다.",
+            cooldownSeconds
+        );
     }
 
     @Transactional
@@ -122,6 +270,13 @@ public class AuthService {
         }
         if (!"ACTIVE".equals(u.get("status"))) {
             throw new ApiException(HttpStatus.FORBIDDEN, "ACCOUNT_INACTIVE", "비활성화된 계정입니다.");
+        }
+        if (!DbValues.toBool(u.get("email_verified"))) {
+            throw new ApiException(
+                HttpStatus.FORBIDDEN,
+                "EMAIL_NOT_VERIFIED",
+                "이메일 인증이 완료되지 않았습니다. 받은 편지함의 인증 링크를 클릭해 주세요."
+            );
         }
 
         UUID userId = DbValues.toUuid(u.get("id"));
@@ -168,6 +323,18 @@ public class AuthService {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "REFRESH_TOKEN_EXPIRED", "세션이 만료되었습니다. 다시 로그인해 주세요.");
         }
 
+        UserProfileResponse profile = getUserProfile(userId);
+        if (!profile.emailVerified()) {
+            jdbc.update(
+                "UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE family_id = :fid AND revoked_at IS NULL",
+                Map.of("fid", dbValues.idParam(familyId))
+            );
+            throw new ApiException(
+                HttpStatus.FORBIDDEN,
+                "EMAIL_NOT_VERIFIED",
+                "이메일 인증이 완료되지 않은 계정입니다."
+            );
+        }
         String newRawRefresh = issueRefreshToken(userId, familyId, (String) row.get("device_label"));
         UUID newId = DbValues.toUuid(jdbc.queryForObject(
             "SELECT id FROM refresh_tokens WHERE token_hash = :hash",
@@ -179,7 +346,6 @@ public class AuthService {
             new MapSqlParameterSource().addValue("nextId", dbValues.idParam(newId)).addValue("id", dbValues.idParam(tokenId))
         );
 
-        UserProfileResponse profile = getUserProfile(userId);
         String accessToken = jwtService.createAccessToken(userId, profile.email(), "USER");
         return new LoginBundle(new AuthTokenResponse(accessToken, jwtService.getAccessExpirationSeconds(), profile), newRawRefresh);
     }
@@ -298,6 +464,17 @@ public class AuthService {
     }
 
     private String createVerificationToken(UUID userId, String type, long ttlSeconds) {
+        // Invalidate previous unused tokens of the same type for this user
+        jdbc.update(
+            """
+            UPDATE verification_tokens
+            SET used_at = CURRENT_TIMESTAMP
+            WHERE user_id = :uid AND token_type = :type AND used_at IS NULL
+            """,
+            new MapSqlParameterSource()
+                .addValue("uid", dbValues.idParam(userId))
+                .addValue("type", type)
+        );
         String raw = JwtService.generateOpaqueToken();
         String hash = JwtService.sha256Hex(raw);
         Instant exp = Instant.now().plusSeconds(ttlSeconds);
@@ -314,6 +491,34 @@ public class AuthService {
                 .addValue("exp", Timestamp.from(exp))
         );
         return raw;
+    }
+
+    private void recordEmailSendLog(UUID userId, String email, String clientIp, String sendType, String status) {
+        jdbc.update(
+            """
+            INSERT INTO email_verification_send_logs (id, user_id, email, client_ip, send_type, status)
+            VALUES (:id, :uid, :email, :ip, :sendType, :status)
+            """,
+            new MapSqlParameterSource()
+                .addValue("id", dbValues.idParam(UUID.randomUUID()))
+                .addValue("uid", userId == null ? null : dbValues.idParam(userId))
+                .addValue("email", email)
+                .addValue("ip", normalizeIp(clientIp))
+                .addValue("sendType", sendType)
+                .addValue("status", status)
+        );
+    }
+
+    private static String toLogStatus(String deliveryStatus) {
+        if ("SENT".equals(deliveryStatus)) return "SENT";
+        if ("EMAIL_SEND_FAILED".equals(deliveryStatus)) return "FAILED";
+        return "NOT_CONFIGURED";
+    }
+
+    private static String normalizeIp(String clientIp) {
+        if (clientIp == null || clientIp.isBlank()) return "unknown";
+        String trimmed = clientIp.trim();
+        return trimmed.length() > 64 ? trimmed.substring(0, 64) : trimmed;
     }
 
     private UUID consumeVerificationToken(String rawToken, String type) {

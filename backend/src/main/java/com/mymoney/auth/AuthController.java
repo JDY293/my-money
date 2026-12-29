@@ -4,6 +4,8 @@ import com.mymoney.auth.AuthDtos.AuthTokenResponse;
 import com.mymoney.auth.AuthDtos.ForgotPasswordRequest;
 import com.mymoney.auth.AuthDtos.LoginRequest;
 import com.mymoney.auth.AuthDtos.MessageResponse;
+import com.mymoney.auth.AuthDtos.ResendVerificationRequest;
+import com.mymoney.auth.AuthDtos.ResendVerificationResponse;
 import com.mymoney.auth.AuthDtos.ResetPasswordRequest;
 import com.mymoney.auth.AuthDtos.SignupRequest;
 import com.mymoney.auth.AuthDtos.SignupResponse;
@@ -32,13 +34,21 @@ public class AuthController {
     }
 
     @PostMapping("/signup")
-    public ResponseEntity<SignupResponse> signup(@Valid @RequestBody SignupRequest req) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(authService.signup(req));
+    public ResponseEntity<SignupResponse> signup(@Valid @RequestBody SignupRequest req, HttpServletRequest request) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(authService.signup(req, extractClientIp(request)));
     }
 
     @PostMapping("/verify-email")
     public MessageResponse verifyEmail(@Valid @RequestBody VerifyEmailRequest req) {
         return authService.verifyEmail(req.token());
+    }
+
+    @PostMapping("/resend-verification")
+    public ResendVerificationResponse resendVerification(
+        @Valid @RequestBody ResendVerificationRequest req,
+        HttpServletRequest request
+    ) {
+        return authService.resendVerification(req.email(), extractClientIp(request));
     }
 
     @PostMapping("/login")
@@ -72,6 +82,18 @@ public class AuthController {
     public MessageResponse resetPassword(@Valid @RequestBody ResetPasswordRequest req, HttpServletResponse response) {
         cookieService.clearRefreshCookie(response);
         return authService.resetPassword(req);
+    }
+
+    private String extractClientIp(HttpServletRequest request) {
+        String forwarded = request.getHeader("X-Forwarded-For");
+        if (forwarded != null && !forwarded.isBlank()) {
+            return forwarded.split(",")[0].trim();
+        }
+        String realIp = request.getHeader("X-Real-IP");
+        if (realIp != null && !realIp.isBlank()) {
+            return realIp.trim();
+        }
+        return request.getRemoteAddr();
     }
 
     private String extractCookie(HttpServletRequest request, String name) {

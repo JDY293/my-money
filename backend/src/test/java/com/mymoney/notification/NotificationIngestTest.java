@@ -62,6 +62,13 @@ class NotificationIngestTest {
                 expires_at TIMESTAMP WITH TIME ZONE NOT NULL, used_at TIMESTAMP WITH TIME ZONE,
                 created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
             );
+            CREATE TABLE email_verification_send_logs (
+                id UUID PRIMARY KEY, user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+                email VARCHAR(255) NOT NULL, client_ip VARCHAR(64) NOT NULL,
+                send_type VARCHAR(32) NOT NULL DEFAULT 'EMAIL_VERIFY',
+                status VARCHAR(32) NOT NULL,
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+            );
             CREATE TABLE categories (
                 id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 name VARCHAR(64) NOT NULL, tx_type VARCHAR(16) NOT NULL, color VARCHAR(16) NOT NULL,
