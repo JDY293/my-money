@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { Eye, EyeOff } from 'lucide-react';
 import { AuthLayout } from '../../components/layout/AuthLayout';
 import { Button } from '../../components/ui';
@@ -8,15 +8,24 @@ import { services } from '../../services';
 import { isValidEmail } from '../../utils/format';
 
 export const LoginPage: React.FC = () => {
-  const { setUser, showToast } = useApp();
+  const { user: currentUser, authLoading, setUser, showToast } = useApp();
   const navigate = useNavigate();
   const [params] = useSearchParams();
+  const nextParam = params.get('next');
+  const safeNext =
+    nextParam && nextParam.startsWith('/') && !nextParam.startsWith('//')
+      ? nextParam
+      : '/dashboard';
   const [email, setEmail] = useState(services.isMockMode ? 'demo@mymoney.local' : '');
   const [password, setPassword] = useState(services.isMockMode ? 'password123' : '');
   const [showPw, setShowPw] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  if (!authLoading && currentUser) {
+    return <Navigate to={safeNext} replace />;
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -33,9 +42,11 @@ export const LoginPage: React.FC = () => {
     try {
       const user = await services.auth.login(email, password);
       setUser(user);
-      showToast('로그인되었습니다. (개발 Mock 세션)', 'success');
-      const next = params.get('next');
-      navigate(next && next.startsWith('/') ? next : '/dashboard', { replace: true });
+      showToast(
+        services.isMockMode ? '로그인되었습니다. (개발 Mock 세션)' : '로그인되었습니다.',
+        'success'
+      );
+      navigate(safeNext, { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : '로그인에 실패했습니다.');
     } finally {

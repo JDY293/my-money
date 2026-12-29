@@ -14,4 +14,4 @@ app:
     secure: ${COOKIE_SECURE:true}
     same-site: ${COOKIE_SAME_SITE:None}
   cors:
-    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://100.89.170.26:5174,https://jdy293.github.io}
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://100.89.170.26:5174,https://jdy293.github.io,https://auto-dev-host.afrino-pickerel.ts.net}

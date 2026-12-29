@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach } from 'vitest';
+import { describe, expect, it, beforeEach, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -31,6 +31,7 @@ describe('MY-MONEY Phase 1 Frontend', () => {
   });
 
   it('validates login email format', async () => {
+    vi.spyOn(services.auth, 'getCurrentUser').mockResolvedValueOnce(null);
     const user = userEvent.setup();
     renderWithApp(<LoginPage />, '/login');
     const emailInput = screen.getByLabelText('이메일');

@@ -2,7 +2,7 @@ import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppShell } from './components/layout/AppShell';
 import { ProtectedRoute } from './components/layout/ProtectedRoute';
-import { ToastHost } from './components/ui';
+import { ToastHost, SkeletonBlock } from './components/ui';
 import { AppProvider, useApp } from './context/AppContext';
 import { ForgotPasswordPage } from './pages/auth/ForgotPasswordPage';
 import { LoginPage } from './pages/auth/LoginPage';
@@ -31,8 +31,24 @@ import { ProfilePage } from './pages/settings/ProfilePage';
 import { SecurityPage } from './pages/settings/SecurityPage';
 import { WithdrawPage } from './pages/settings/WithdrawPage';
 
+export const AuthRedirect: React.FC = () => {
+  const { user, authLoading } = useApp();
+
+  if (authLoading) {
+    return (
+      <div style={{ padding: 24, maxWidth: 480, margin: '80px auto' }}>
+        <SkeletonBlock height={28} width="60%" />
+        <div style={{ height: 12 }} />
+        <SkeletonBlock height={120} />
+      </div>
+    );
+  }
+
+  return <Navigate to={user ? '/dashboard' : '/login'} replace />;
+};
+
 const AppRoutes: React.FC = () => {
-  const { user, toasts } = useApp();
+  const { toasts } = useApp();
 
   return (
     <>
@@ -78,8 +94,8 @@ const AppRoutes: React.FC = () => {
           <Route path="/settings/withdraw" element={<WithdrawPage />} />
         </Route>
 
-        <Route path="/" element={<Navigate to={user ? '/dashboard' : '/login'} replace />} />
-        <Route path="*" element={<Navigate to={user ? '/dashboard' : '/login'} replace />} />
+        <Route path="/" element={<AuthRedirect />} />
+        <Route path="*" element={<AuthRedirect />} />
       </Routes>
       <ToastHost toasts={toasts} />
     </>
