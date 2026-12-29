@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Search, Smartphone, Upload } from 'lucide-react';
+import { Search, Smartphone } from 'lucide-react';
 import {
   Badge,
   BankStatusBadge,
@@ -85,10 +85,6 @@ export const BanksPage: React.FC = () => {
             <Link to="/settings/security" className="btn btn-primary btn-sm">
               <Smartphone size={14} aria-hidden="true" />
               Android 기기 관리
-            </Link>
-            <Link to="/transactions/import" className="btn btn-outline btn-sm">
-              <Upload size={14} aria-hidden="true" />
-              카카오뱅크 엑셀 가져오기
             </Link>
           </div>
         }

@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
 import { Download, Upload } from 'lucide-react';
 import { Button, Card, PageHeader } from '../../components/ui';
 import { useApp } from '../../context/AppContext';
@@ -43,23 +42,19 @@ export const DataManagementPage: React.FC = () => {
 
   return (
     <div className="stack-md">
-      <PageHeader title="데이터 관리" description="내보내기, 안전한 백업·추가 가져오기, 엑셀 가져오기" />
+      <PageHeader title="데이터 관리" description="내보내기 및 안전한 백업·추가 가져오기" />
       <SettingsLayout>
         <div className="banner banner-info">
           공개 서비스에서는 기존 데이터를 덮어쓰는 복원을 금지하며, 기존 레거시 IndexedDB 데이터 이전은 지원하지 않습니다.
         </div>
 
         <Card className="stack-sm">
-          <h2 className="card-title">거래내역 내보내기 및 엑셀 가져오기</h2>
+          <h2 className="card-title">거래내역 내보내기</h2>
           <div className="row-wrap">
             <Button variant="outline" onClick={handleExportCsv}>
               <Download size={15} aria-hidden="true" />
               CSV 내보내기 (UTF-8 BOM)
             </Button>
-            <Link to="/transactions/import" className="btn btn-primary">
-              <Upload size={15} aria-hidden="true" />
-              카카오뱅크 엑셀 가져오기
-            </Link>
           </div>
         </Card>
 

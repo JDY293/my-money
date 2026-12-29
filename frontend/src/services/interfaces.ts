@@ -7,8 +7,6 @@ import type {
   ConsentItem,
   DashboardSummary,
   Frequency,
-  ImportCandidateRow,
-  ImportCommitResult,
   RecurringOccurrence,
   RecurringRule,
   SavingsGoal,
@@ -54,8 +52,6 @@ export interface TransactionService {
     input: Partial<Pick<Transaction, 'txType' | 'amount' | 'txDate' | 'categoryId' | 'accountId' | 'fromAccountId' | 'toAccountId' | 'title' | 'memo'>>
   ): Promise<Transaction>;
   remove(id: string): Promise<void>;
-  previewImport(rows: Omit<ImportCandidateRow, 'selected' | 'isDuplicate'>[]): Promise<ImportCandidateRow[]>;
-  commitImport(rows: ImportCandidateRow[]): Promise<ImportCommitResult>;
   exportCsv(filter?: TransactionFilter): Promise<string>;
 }
 

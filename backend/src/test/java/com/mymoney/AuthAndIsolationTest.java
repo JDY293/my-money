@@ -182,6 +182,40 @@ class AuthAndIsolationTest {
     }
 
     @Test
+    void commitImportStoresManualAndSkipsDuplicatesWithoutMutatingExisting() {
+        var user = authService.signup(new SignupRequest("BackupUser", "backup@example.com", "password123"));
+        UUID uid = user.userId();
+        UUID accId = ledgerService.listAccounts(uid).get(0).id();
+        UUID catId = ledgerService.listCategories(uid).get(0).id();
+
+        // Existing EXCEL_IMPORT transaction must remain untouched
+        var existing = ledgerService.createTransaction(uid, new TransactionCreateRequest(
+            "EXPENSE", 9000, LocalDate.of(2026, 12, 5), catId, accId, null, null,
+            "기존 엑셀 거래", "", "EXCEL_IMPORT", null, "hash_existing_excel"
+        ));
+
+        var result = ledgerService.commitImport(uid, java.util.List.of(
+            new com.mymoney.ledger.LedgerDtos.ImportCandidateDto(
+                "tmp-1", true, false, "hash_existing_excel", "EXCEL_IMPORT",
+                "2026-12-05T10:00:00", LocalDate.of(2026, 12, 5), "EXPENSE", 9000,
+                "중복 시도", "", "EXPENSE", accId, catId
+            ),
+            new com.mymoney.ledger.LedgerDtos.ImportCandidateDto(
+                "tmp-2", true, false, "hash_new_json_backup", "EXCEL_IMPORT",
+                "2026-12-06T12:00:00", LocalDate.of(2026, 12, 6), "EXPENSE", 12000,
+                "JSON 복원 거래", "백업", "EXPENSE", accId, catId
+            )
+        ));
+
+        assertEquals(1, result.insertedCount());
+        assertEquals(1, result.skippedDuplicateCount());
+        assertEquals("EXCEL_IMPORT", ledgerService.getTransaction(uid, existing.id()).sourceType());
+        var restored = ledgerService.listTransactions(uid, "2026-12", null, null, null, null, null, "JSON 복원 거래");
+        assertEquals(1, restored.size());
+        assertEquals("MANUAL", restored.get(0).sourceType());
+    }
+
+    @Test
     void forgotAndResetPasswordInvalidatesToken() {
         var user = authService.signup(new SignupRequest("ResetUser", "r@example.com", "password123"));
         assertThrows(ApiException.class, () -> authService.resetPassword(new ResetPasswordRequest("bad-token", "newpass123")));

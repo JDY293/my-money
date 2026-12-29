@@ -355,24 +355,6 @@ public class LedgerService {
         if (deleted == 0) throw new ApiException(HttpStatus.NOT_FOUND, "TX_NOT_FOUND", "거래를 찾을 수 없습니다.");
     }
 
-    public List<ImportCandidateDto> previewImport(UUID userId, List<ImportCandidateDto> rows) {
-        Set<String> existing = new HashSet<>(jdbc.queryForList(
-            "SELECT import_hash FROM transactions WHERE user_id = :uid AND import_hash IS NOT NULL",
-            Map.of("uid", dbValues.idParam(userId)),
-            String.class
-        ));
-        return rows.stream()
-            .map(r -> {
-                boolean dup = r.importHash() != null && existing.contains(r.importHash());
-                return new ImportCandidateDto(
-                    r.tempId(), !dup, dup, r.importHash(), "EXCEL_IMPORT",
-                    r.dateTime(), r.txDate(), r.txType(), r.amount(), r.title(),
-                    r.memo(), r.txKind(), r.accountId(), r.categoryId()
-                );
-            })
-            .toList();
-    }
-
     @Transactional
     public ImportCommitResultDto commitImport(UUID userId, List<ImportCandidateDto> rows) {
         Set<String> existing = new HashSet<>(jdbc.queryForList(
@@ -390,7 +372,7 @@ public class LedgerService {
             }
             createTransaction(userId, new TransactionCreateRequest(
                 r.txType(), r.amount(), r.txDate(), r.categoryId(), r.accountId(),
-                null, null, r.title(), r.memo(), "EXCEL_IMPORT", null, r.importHash()
+                null, null, r.title(), r.memo(), "MANUAL", null, r.importHash()
             ));
             if (r.importHash() != null) existing.add(r.importHash());
             inserted++;

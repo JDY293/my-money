@@ -66,14 +66,6 @@ public class TransactionController {
         return ResponseEntity.noContent().build();
     }
 
-    @PostMapping("/import/preview")
-    public List<ImportCandidateDto> previewImport(
-        @AuthenticationPrincipal AuthenticatedUser user,
-        @RequestBody List<ImportCandidateDto> rows
-    ) {
-        return ledger.previewImport(user.id(), rows);
-    }
-
     @PostMapping("/import/commit")
     public ImportCommitResultDto commitImport(
         @AuthenticationPrincipal AuthenticatedUser user,

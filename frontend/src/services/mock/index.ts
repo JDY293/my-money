@@ -345,47 +345,6 @@ export function createMockServices(): ServiceContainer {
       async remove(id) {
         mockDb.transactions = mockDb.transactions.filter((t) => t.id !== id);
       },
-      async previewImport(rows) {
-        const existingHashes = new Set(mockDb.transactions.map((t) => t.importHash).filter(Boolean));
-        return rows.map((row) => {
-          const isDuplicate = existingHashes.has(row.importHash);
-          return { ...row, isDuplicate, selected: !isDuplicate };
-        });
-      },
-      async commitImport(rows) {
-        const existingHashes = new Set(mockDb.transactions.map((t) => t.importHash).filter(Boolean));
-        const now = new Date().toISOString();
-        let insertedCount = 0;
-        let skippedDuplicateCount = 0;
-        for (const row of rows) {
-          if (!row.selected) continue;
-          if (existingHashes.has(row.importHash)) {
-            skippedDuplicateCount += 1;
-            continue;
-          }
-          mockDb.transactions.unshift({
-            id: makeId('tx'),
-            txType: row.txType,
-            amount: row.amount,
-            txDate: row.txDate,
-            categoryId: row.categoryId,
-            accountId: row.accountId,
-            fromAccountId: null,
-            toAccountId: null,
-            recurringRuleId: null,
-            title: row.title,
-            memo: row.memo,
-            sourceType: 'EXCEL_IMPORT',
-            externalTxId: null,
-            importHash: row.importHash,
-            createdAt: now,
-            updatedAt: now,
-          });
-          existingHashes.add(row.importHash);
-          insertedCount += 1;
-        }
-        return { insertedCount, skippedDuplicateCount };
-      },
       async exportCsv(filter) {
         const list = filterTransactions(filter);
         const catMap = Object.fromEntries(mockDb.categories.map((c) => [c.id, c.name]));

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Download, Filter, Plus, RefreshCw, Search, Upload } from 'lucide-react';
+import { Download, Filter, Plus, RefreshCw, Search } from 'lucide-react';
 import {
   Badge,
   Button,
@@ -206,10 +206,6 @@ export const TransactionsPage: React.FC = () => {
             >
               <RefreshCw size={14} aria-hidden="true" />
               새로고침
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => navigate('/transactions/import')}>
-              <Upload size={14} aria-hidden="true" />
-              엑셀 가져오기
             </Button>
             <Button variant="outline" size="sm" onClick={handleExportCsv}>
               <Download size={14} aria-hidden="true" />

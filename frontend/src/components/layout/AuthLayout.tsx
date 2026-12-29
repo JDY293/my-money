@@ -25,7 +25,7 @@ export const AuthLayout: React.FC<{ title: string; subtitle: string; children: R
         한눈에 관리하세요
       </h2>
       <p style={{ fontSize: 15, opacity: 0.88, margin: '0 0 36px', maxWidth: 400, lineHeight: 1.6 }}>
-        가계부 기록, 예산·저축 목표, 통계 분석, 엑셀 가져오기까지 깔끔한 녹색 핀테크 환경에서 관리합니다.
+        가계부 기록, 예산·저축 목표, 통계 분석, 은행 알림 자동 수집까지 깔끔한 녹색 핀테크 환경에서 관리합니다.
       </p>
       <div className="stack-md" style={{ maxWidth: 380 }}>
         <div className="row" style={{ gap: 12 }}>
@@ -38,7 +38,7 @@ export const AuthLayout: React.FC<{ title: string; subtitle: string; children: R
         </div>
         <div className="row" style={{ gap: 12 }}>
           <ShieldCheck size={20} />
-          <span>카카오뱅크 엑셀 브라우저 로컬 복호화</span>
+          <span>Android 은행 알림 기반 안전한 자동 수집</span>
         </div>
       </div>
     </section>

@@ -16,7 +16,6 @@ import { AssetsPage } from './pages/ledger/AssetsPage';
 import { BudgetsPage } from './pages/ledger/BudgetsPage';
 import { CategoriesPage } from './pages/ledger/CategoriesPage';
 import { DashboardPage } from './pages/ledger/DashboardPage';
-import { ImportKakaoBankPage } from './pages/ledger/ImportKakaoBankPage';
 import { RecurringPage } from './pages/ledger/RecurringPage';
 import { SavingsPage } from './pages/ledger/SavingsPage';
 import { TransactionFormPage } from './pages/ledger/TransactionFormPage';
@@ -68,7 +67,6 @@ const AppRoutes: React.FC = () => {
           <Route path="/transactions" element={<TransactionsPage />} />
           <Route path="/transactions/new" element={<TransactionFormPage />} />
           <Route path="/transactions/:id/edit" element={<TransactionFormPage />} />
-          <Route path="/transactions/import" element={<ImportKakaoBankPage />} />
           <Route path="/analytics" element={<AnalyticsPage />} />
           <Route path="/assets" element={<AssetsPage />} />
           <Route path="/assets/:accountId" element={<AccountDetailPage />} />

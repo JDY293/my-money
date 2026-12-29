@@ -167,10 +167,6 @@ export function createApiServices(): ServiceContainer {
       create: (input) => apiRequest<Transaction>('/transactions', { method: 'POST', body: JSON.stringify(input) }),
       update: (id, input) => apiRequest<Transaction>(`/transactions/${id}`, { method: 'PUT', body: JSON.stringify(input) }),
       remove: (id) => apiRequest<void>(`/transactions/${id}`, { method: 'DELETE' }),
-      previewImport: (rows) =>
-        apiRequest<ImportCandidateRow[]>('/transactions/import/preview', { method: 'POST', body: JSON.stringify(rows) }),
-      commitImport: (rows) =>
-        apiRequest<ImportCommitResult>('/transactions/import/commit', { method: 'POST', body: JSON.stringify(rows) }),
       exportCsv: (filter) => apiRequest<string>(`/transactions/export/csv${buildTxQuery(filter)}`),
     },
     accounts: {

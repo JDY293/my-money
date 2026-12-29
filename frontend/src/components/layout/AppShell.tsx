@@ -27,7 +27,6 @@ const ROUTE_TITLES: Array<{ match: (p: string) => boolean; title: string; showMo
   { match: (p) => p === '/transactions', title: '거래내역', showMonthPicker: true },
   { match: (p) => p === '/transactions/new', title: '거래 등록' },
   { match: (p) => p.startsWith('/transactions/') && p.endsWith('/edit'), title: '거래 수정' },
-  { match: (p) => p === '/transactions/import', title: '카카오뱅크 엑셀 가져오기' },
   { match: (p) => p === '/analytics', title: '통계 및 분석', showMonthPicker: true },
   { match: (p) => p === '/assets', title: '자산 및 계좌 관리' },
   { match: (p) => p.startsWith('/assets/'), title: '계좌 상세 정보' },
@@ -254,7 +253,6 @@ export const AppShell: React.FC = () => {
             <div className="sidebar-group-title" style={{ padding: 0 }}>은행 수집</div>
             <div className="grid-2">
               <Button variant="outline" onClick={() => goFromMore('/banks')}>은행 알림 관리</Button>
-              <Button variant="outline" onClick={() => goFromMore('/transactions/import')}>엑셀 가져오기</Button>
             </div>
           </div>
           <div className="stack-sm">

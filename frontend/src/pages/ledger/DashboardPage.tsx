@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { AlertTriangle, ArrowRight, Plus, Upload } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Plus } from 'lucide-react';
 import { AssetTrendChart, CategoryDonutChart } from '../../components/charts/Charts';
 import {
   Badge,
@@ -214,15 +214,11 @@ export const DashboardPage: React.FC = () => {
           {data.recentTransactions.length === 0 ? (
             <EmptyState
               title="이번 달 거래내역이 없습니다."
-              description="첫 거래를 등록하거나 카카오뱅크 엑셀 파일을 가져와 보세요."
+              description="첫 거래를 등록해 보세요."
               action={
                 <div className="row-wrap" style={{ justifyContent: 'center' }}>
                   <Button variant="primary" size="sm" onClick={() => navigate('/transactions/new')}>
                     거래 등록
-                  </Button>
-                  <Button variant="outline" size="sm" onClick={() => navigate('/transactions/import')}>
-                    <Upload size={14} aria-hidden="true" />
-                    엑셀 가져오기
                   </Button>
                 </div>
               }

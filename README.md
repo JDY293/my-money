@@ -11,7 +11,6 @@
 - **자산 및 대시보드**: 총자산, 월별 수입·지출·순수입, 최근 거래 요약
 - **거래내역 관리**: 수입·지출·이체 CRUD, 날짜별 그룹화, 필터/검색, `Android 알림` 출처 배지, `NORMAL` / `CANCELED` / `CORRECTED` 상태 표시 및 통계 제외(`CANCELED`)
 - **계좌·카테고리·예산·통계**: 계좌 관리 및 이체, 월별 예산, 카테고리별/월별 통계, 반복 거래, 저축 목표
-- **카카오뱅크 엑셀 업로드**: `frontend/src/pages/ledger/ImportKakaoBankPage.tsx` (기존 기능 유지)
 - **Android 은행 앱 알림 자동 수집**: `NotificationListenerService` 기반 로컬 파싱 → Room 대기열 → WorkManager 재전송 → Tailscale 사설망 → Spring Boot Backend → Oracle DB
 - **인증 및 사용자 격리**: 회원가입/로그인/이메일 인증/JWT Access Token + Refresh Token Rotation, 사용자별 데이터 격리
 
