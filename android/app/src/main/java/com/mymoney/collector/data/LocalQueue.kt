@@ -12,6 +12,7 @@ object QueueStatus {
     const val FAILED = "FAILED"
     const val REVIEW_REQUIRED = "REVIEW_REQUIRED"
     const val REJECTED = "REJECTED"
+    const val STUCK_SENDING_TIMEOUT_MS = 5L * 60L * 1000L // 5 minutes
 }
 
 @Entity(
@@ -46,9 +47,12 @@ interface NotificationEventDao {
     @Query("SELECT * FROM notification_events WHERE status IN ('PENDING', 'FAILED') ORDER BY createdAt ASC LIMIT 25")
     suspend fun findReadyToSend(): List<NotificationEventEntity>
 
-    // Recover rows left in SENDING if the app was terminated mid-flight
-    @Query("UPDATE notification_events SET status = 'PENDING', updatedAt = :now WHERE status = 'SENDING'")
-    suspend fun resetStuckSending(now: Long = System.currentTimeMillis()): Int
+    // Recover only rows left in SENDING longer than the stale threshold (default 5 minutes)
+    @Query("UPDATE notification_events SET status = 'PENDING', updatedAt = :now WHERE status = 'SENDING' AND updatedAt <= :staleBefore")
+    suspend fun resetStuckSending(
+        staleBefore: Long = System.currentTimeMillis() - QueueStatus.STUCK_SENDING_TIMEOUT_MS,
+        now: Long = System.currentTimeMillis()
+    ): Int
 
     @Query("UPDATE notification_events SET status = 'PENDING', lastError = NULL, updatedAt = :now WHERE id = :id AND status = 'REVIEW_REQUIRED'")
     suspend fun approveReview(id: Long, now: Long = System.currentTimeMillis()): Int

@@ -22,12 +22,43 @@ class SyncReliabilityTest {
     fun s1_s2_s3_s4_daoQueriesEnforceStrictStateFilteringAndStuckRecovery() {
         val source = File("src/main/java/com/mymoney/collector/data/LocalQueue.kt").readText(Charsets.UTF_8)
         assertTrue(source.contains("SELECT * FROM notification_events WHERE status IN ('PENDING', 'FAILED') ORDER BY createdAt ASC LIMIT 25"))
-        assertTrue(source.contains("UPDATE notification_events SET status = 'PENDING', updatedAt = :now WHERE status = 'SENDING'"))
+        assertTrue(source.contains("UPDATE notification_events SET status = 'PENDING', updatedAt = :now WHERE status = 'SENDING' AND updatedAt <= :staleBefore"))
         val findReadyLine = source.lineSequence().first { it.contains("WHERE status IN ('PENDING', 'FAILED')") }
         assertFalse(findReadyLine.contains("'SENT'"))
         assertFalse(findReadyLine.contains("'SENDING'"))
         assertFalse(findReadyLine.contains("'REVIEW_REQUIRED'"))
         assertFalse(findReadyLine.contains("'REJECTED'"))
+    }
+
+    @Test
+    fun phase12_2_stuckSendingRecoveryEnforces5MinThresholdAndProtectsOtherStates() {
+        val now = 1_000_000_000L
+        val timeout = QueueStatus.STUCK_SENDING_TIMEOUT_MS
+        assertEquals(300_000L, timeout)
+
+        // A. SENDING under 5 minutes -> NOT recovered
+        assertFalse(SyncWorker.shouldRecoverStuckSending(QueueStatus.SENDING, now - timeout + 1L, now))
+        assertFalse(SyncWorker.shouldRecoverStuckSending(QueueStatus.SENDING, now - 60_000L, now))
+
+        // B. SENDING at or over 5 minutes -> recovered to PENDING
+        assertTrue(SyncWorker.shouldRecoverStuckSending(QueueStatus.SENDING, now - timeout, now))
+        assertTrue(SyncWorker.shouldRecoverStuckSending(QueueStatus.SENDING, now - timeout - 1_000L, now))
+
+        // C. SENT -> never recovered
+        assertFalse(SyncWorker.shouldRecoverStuckSending(QueueStatus.SENT, 0L, now))
+
+        // D. REVIEW_REQUIRED -> never recovered
+        assertFalse(SyncWorker.shouldRecoverStuckSending(QueueStatus.REVIEW_REQUIRED, 0L, now))
+
+        // E. REJECTED -> never recovered
+        assertFalse(SyncWorker.shouldRecoverStuckSending(QueueStatus.REJECTED, 0L, now))
+
+        // F. Recovered row becomes PENDING -> eligible for WorkManager send (not blocked)
+        assertFalse(SyncWorker.isBlockedStatus(QueueStatus.PENDING))
+
+        // G. Repeated recovery run is idempotent: once status transitions to PENDING, it is not matched again
+        assertFalse(SyncWorker.shouldRecoverStuckSending(QueueStatus.PENDING, now - timeout - 10_000L, now))
+        assertFalse(SyncWorker.shouldRecoverStuckSending(QueueStatus.FAILED, now - timeout - 10_000L, now))
     }
 
     @Test

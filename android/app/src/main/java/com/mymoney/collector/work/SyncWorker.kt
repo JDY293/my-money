@@ -41,7 +41,11 @@ class SyncWorker(
         }
 
         val dao = CollectorDatabase.get(applicationContext).eventDao()
-        dao.resetStuckSending()
+        val now = System.currentTimeMillis()
+        dao.resetStuckSending(
+            staleBefore = now - QueueStatus.STUCK_SENDING_TIMEOUT_MS,
+            now = now
+        )
         val pending = dao.findReadyToSend()
         if (pending.isEmpty()) return Result.success()
 
@@ -93,6 +97,13 @@ class SyncWorker(
 
         fun isBlockedStatus(status: String): Boolean =
             status == QueueStatus.REVIEW_REQUIRED || status == QueueStatus.REJECTED
+
+        fun shouldRecoverStuckSending(
+            status: String,
+            updatedAt: Long,
+            now: Long,
+            timeoutMs: Long = QueueStatus.STUCK_SENDING_TIMEOUT_MS
+        ): Boolean = status == QueueStatus.SENDING && updatedAt <= (now - timeoutMs)
 
         fun decideAfterHttpResponse(code: Int, isSuccessful: Boolean, currentRetryCount: Int): SendDecision =
             when {
