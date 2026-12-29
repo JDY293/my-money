@@ -4,7 +4,7 @@ import { useApp } from '../../context/AppContext';
 import { SkeletonBlock } from '../ui';
 
 export const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, authLoading } = useApp();
+  const { user, authLoading, requiresReconsent } = useApp();
   const location = useLocation();
 
   if (authLoading) {
@@ -20,6 +20,14 @@ export const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ childr
   if (!user) {
     const next = encodeURIComponent(location.pathname + location.search);
     return <Navigate to={`/login?next=${next}`} replace />;
+  }
+
+  const allowedWithoutConsent =
+    location.pathname === '/reconsent' ||
+    location.pathname === '/settings/privacy' ||
+    location.pathname === '/settings/withdraw';
+  if (requiresReconsent && !allowedWithoutConsent) {
+    return <Navigate to="/reconsent" replace />;
   }
 
   return <>{children}</>;

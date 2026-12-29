@@ -13,6 +13,8 @@ export interface ToastMessage {
 interface AppContextValue {
   user: UserProfile | null;
   authLoading: boolean;
+  requiresReconsent: boolean;
+  refreshConsents: () => Promise<void>;
   yearMonth: string;
   setYearMonth: (ym: string) => void;
   prevMonth: () => void;
@@ -30,19 +32,43 @@ const AppContext = createContext<AppContextValue | null>(null);
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [requiresReconsent, setRequiresReconsent] = useState(false);
   const [yearMonth, setYearMonth] = useState(getCurrentYearMonth);
   const [dataVersion, setDataVersion] = useState(0);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const refreshConsents = useCallback(async () => {
+    try {
+      const info = await services.auth.getUserConsents();
+      setRequiresReconsent(info.requiresReconsent);
+    } catch {
+      setRequiresReconsent(false);
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
     services.auth
       .getCurrentUser()
-      .then((u) => {
-        if (active) setUser(u);
+      .then(async (u) => {
+        if (!active) return;
+        setUser(u);
+        if (u) {
+          try {
+            const info = await services.auth.getUserConsents();
+            if (active) setRequiresReconsent(info.requiresReconsent);
+          } catch {
+            if (active) setRequiresReconsent(false);
+          }
+        } else {
+          setRequiresReconsent(false);
+        }
       })
       .catch(() => {
-        if (active) setUser(null);
+        if (active) {
+          setUser(null);
+          setRequiresReconsent(false);
+        }
       })
       .finally(() => {
         if (active) setAuthLoading(false);
@@ -51,6 +77,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!user) {
+      setRequiresReconsent(false);
+      return;
+    }
+    if (authLoading) return;
+    let active = true;
+    services.auth
+      .getUserConsents()
+      .then((info) => {
+        if (active) setRequiresReconsent(info.requiresReconsent);
+      })
+      .catch(() => {
+        if (active) setRequiresReconsent(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user, authLoading]);
 
   const showToast = useCallback((message: string, variant: ToastMessage['variant'] = 'default') => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -86,6 +132,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       value={{
         user,
         authLoading,
+        requiresReconsent,
+        refreshConsents,
         yearMonth,
         setYearMonth,
         prevMonth,

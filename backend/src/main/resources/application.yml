@@ -50,3 +50,8 @@ app:
     resend-ip-max-per-hour: ${EMAIL_RESEND_IP_MAX_PER_HOUR:20}
   bank:
     mock-enabled: ${BANK_MOCK_ENABLED:false}
+  policy:
+    privacy-contact-email: ${PRIVACY_CONTACT_EMAIL:}
+  retention:
+    enabled: ${RETENTION_CLEANUP_ENABLED:false}
+    cron: ${RETENTION_CLEANUP_CRON:0 30 3 * * *}

@@ -6,9 +6,12 @@ import { ToastHost, SkeletonBlock } from './components/ui';
 import { AppProvider, useApp } from './context/AppContext';
 import { ForgotPasswordPage } from './pages/auth/ForgotPasswordPage';
 import { LoginPage } from './pages/auth/LoginPage';
+import { ReconsentPage } from './pages/auth/ReconsentPage';
 import { ResetPasswordPage } from './pages/auth/ResetPasswordPage';
 import { SignupPage } from './pages/auth/SignupPage';
 import { VerifyEmailPage } from './pages/auth/VerifyEmailPage';
+import { PrivacyPolicyPage } from './pages/legal/PrivacyPolicyPage';
+import { TermsPage } from './pages/legal/TermsPage';
 import { BanksPage } from './pages/banks/BanksPage';
 import { AccountDetailPage } from './pages/ledger/AccountDetailPage';
 import { AnalyticsPage } from './pages/ledger/AnalyticsPage';
@@ -54,6 +57,20 @@ const AppRoutes: React.FC = () => {
         <Route path="/verify-email" element={<VerifyEmailPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
         <Route path="/reset-password" element={<ResetPasswordPage />} />
+
+        {/* Public Legal Docs */}
+        <Route path="/privacy" element={<PrivacyPolicyPage />} />
+        <Route path="/terms" element={<TermsPage />} />
+
+        {/* Re-consent (authenticated, outside financial shell) */}
+        <Route
+          path="/reconsent"
+          element={
+            <ProtectedRoute>
+              <ReconsentPage />
+            </ProtectedRoute>
+          }
+        />
 
         {/* Protected App */}
         <Route

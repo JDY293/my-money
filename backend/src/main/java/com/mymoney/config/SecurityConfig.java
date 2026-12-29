@@ -52,6 +52,7 @@ public class SecurityConfig {
                     "/api/auth/logout",
                     "/api/auth/forgot-password",
                     "/api/auth/reset-password",
+                    "/api/policies/current",
                     "/api/banks",
                     "/api/banks/oauth/callback",
                     "/api/notification-ingest/devices/pair",

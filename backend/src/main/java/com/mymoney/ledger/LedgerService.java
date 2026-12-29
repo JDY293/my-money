@@ -442,12 +442,26 @@ public class LedgerService {
     /**
      * 휴지통 내 거래에 한해서만 영구 삭제를 허용한다.
      * 활성(미삭제) 거래를 실수로 영구 삭제할 수 없다.
+     * 삭제 전 동일 사용자의 다른 거래가 참조 중인 original_tx_id를 NULL로 해제한다.
      */
     @Transactional
     public void permanentlyDeleteTransaction(UUID userId, UUID id) {
+        Map<String, Object> params = Map.of("id", dbValues.idParam(id), "uid", dbValues.idParam(userId));
+        Integer trashExists = jdbc.queryForObject(
+            "SELECT COUNT(*) FROM transactions WHERE id = :id AND user_id = :uid AND deleted_at IS NOT NULL",
+            params,
+            Integer.class
+        );
+        if (trashExists == null || trashExists == 0) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "TRASH_TX_NOT_FOUND", "휴지통에서 영구 삭제할 거래를 찾을 수 없습니다.");
+        }
+        jdbc.update(
+            "UPDATE transactions SET original_tx_id = NULL WHERE user_id = :uid AND original_tx_id = :id",
+            params
+        );
         int deleted = jdbc.update(
             "DELETE FROM transactions WHERE id = :id AND user_id = :uid AND deleted_at IS NOT NULL",
-            Map.of("id", dbValues.idParam(id), "uid", dbValues.idParam(userId))
+            params
         );
         if (deleted == 0) {
             throw new ApiException(HttpStatus.NOT_FOUND, "TRASH_TX_NOT_FOUND", "휴지통에서 영구 삭제할 거래를 찾을 수 없습니다.");

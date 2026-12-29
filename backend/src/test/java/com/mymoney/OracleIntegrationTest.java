@@ -17,11 +17,16 @@ import com.mymoney.notification.NotificationIngestDtos.DevicePairRequest;
 import com.mymoney.notification.NotificationIngestDtos.IngestTransactionRequest;
 import com.mymoney.notification.NotificationIngestDtos.IngestTransactionResponse;
 import com.mymoney.notification.NotificationIngestService;
+import com.mymoney.policy.PolicyDtos.ConsentSubmissionDto;
+import com.mymoney.policy.PolicyService;
+import com.mymoney.policy.RetentionCleanupService;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -52,6 +57,8 @@ class OracleIntegrationTest {
     @Autowired LedgerService ledgerService;
     @Autowired BankSyncService bankSyncService;
     @Autowired NotificationIngestService notificationIngestService;
+    @Autowired PolicyService policyService;
+    @Autowired RetentionCleanupService retentionCleanupService;
 
     @Test
     void fullOracleMigrationAndIntegrationFlow() throws Exception {
@@ -574,5 +581,171 @@ class OracleIntegrationTest {
             if (aId != null) authService.deleteUser(aId, pw);
             if (bId != null) authService.deleteUser(bId, pw);
         }
+    }
+
+    @Test
+    void v12UserConsentsPolicyAndRetentionOnOracle() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String pw = "OracleV12Test!1";
+        String emailA = "ora-v12-a-" + suffix + "@example.com";
+        String emailB = "ora-v12-b-" + suffix + "@example.com";
+        String nullLogEmail = "ora-v12-null-" + suffix + "@example.com";
+        UUID aId = null;
+        UUID bId = null;
+        UUID cascadeUserId = null;
+
+        try {
+            // A. user_consents table exists and constraints reject invalid values
+            assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM USER_TABLES WHERE TABLE_NAME = 'USER_CONSENTS'", Integer.class
+            ));
+
+            var userA = authService.signup(new SignupRequest("OraV12A", emailA, pw));
+            var userB = authService.signup(new SignupRequest("OraV12B", emailB, pw));
+            aId = userA.userId();
+            bId = userB.userId();
+            final UUID faId = aId;
+            final UUID fbId = bId;
+
+            assertThrows(Exception.class, () -> jdbcTemplate.update(
+                "INSERT INTO user_consents (id, user_id, consent_code, policy_version, action, source) VALUES (?, ?, 'INVALID_CODE', '1.0', 'AGREED', 'SIGNUP')",
+                UUID.randomUUID().toString(), faId.toString()
+            ));
+            assertThrows(Exception.class, () -> jdbcTemplate.update(
+                "INSERT INTO user_consents (id, user_id, consent_code, policy_version, action, source) VALUES (?, ?, 'TERMS_OF_SERVICE', '1.0', 'INVALID_ACT', 'SIGNUP')",
+                UUID.randomUUID().toString(), faId.toString()
+            ));
+            assertThrows(Exception.class, () -> jdbcTemplate.update(
+                "INSERT INTO user_consents (id, user_id, consent_code, policy_version, action, source) VALUES (?, ?, 'TERMS_OF_SERVICE', '1.0', 'AGREED', 'INVALID_SRC')",
+                UUID.randomUUID().toString(), faId.toString()
+            ));
+            assertThrows(Exception.class, () -> jdbcTemplate.update(
+                "INSERT INTO user_consents (id, user_id, consent_code, policy_version, action, source) VALUES (?, ?, 'TERMS_OF_SERVICE', '1.0', 'AGREED', 'SIGNUP')",
+                UUID.randomUUID().toString(), UUID.randomUUID().toString()
+            ));
+
+            // B. PolicyService concurrency (separate connections/transactions exercising SELECT ... FOR UPDATE on Oracle)
+            var validConsents = List.of(
+                new ConsentSubmissionDto(PolicyService.CODE_TERMS, "1.0", "AGREED"),
+                new ConsentSubmissionDto(PolicyService.CODE_PRIVACY, "1.0", "AGREED")
+            );
+            var ready = new CountDownLatch(4);
+            var start = new CountDownLatch(1);
+            try (var pool = Executors.newFixedThreadPool(4)) {
+                Future<?> f1 = pool.submit(() -> { ready.countDown(); start.await(); policyService.recordConsents(faId, "RECONSENT", validConsents); return null; });
+                Future<?> f2 = pool.submit(() -> { ready.countDown(); start.await(); policyService.recordConsents(faId, "RECONSENT", validConsents); return null; });
+                Future<?> f3 = pool.submit(() -> { ready.countDown(); start.await(); policyService.recordConsents(fbId, "RECONSENT", validConsents); return null; });
+                Future<?> f4 = pool.submit(() -> { ready.countDown(); start.await(); policyService.recordConsents(fbId, "RECONSENT", validConsents); return null; });
+                ready.await();
+                start.countDown();
+                f1.get(); f2.get(); f3.get(); f4.get();
+            }
+            assertEquals(2, policyService.getUserConsents(aId).history().size());
+            assertEquals(2, policyService.getUserConsents(bId).history().size());
+
+            // Sequential duplicate AGREED is idempotent
+            policyService.recordConsents(aId, "SETTINGS", validConsents);
+            assertEquals(2, policyService.getUserConsents(aId).history().size());
+
+            // Required withdrawal rejected
+            assertThrows(ApiException.class, () -> policyService.recordConsents(faId, "SETTINGS", List.of(
+                new ConsentSubmissionDto(PolicyService.CODE_TERMS, "1.0", "WITHDRAWN")
+            )));
+
+            // Cascade delete check on a dedicated temporary user
+            var casUser = authService.signup(new SignupRequest("OraCas", "ora-cas-" + suffix + "@example.com", pw));
+            cascadeUserId = casUser.userId();
+            policyService.recordConsents(cascadeUserId, "RECONSENT", validConsents);
+            Instant pastWithdrawn = Instant.now().minus(Duration.ofMinutes(10)).truncatedTo(ChronoUnit.MILLIS);
+            jdbcTemplate.update(
+                "INSERT INTO user_consents (id, user_id, consent_code, policy_version, action, source, occurred_at, created_at) VALUES (?, ?, ?, '1.0', 'WITHDRAWN', 'SETTINGS', ?, ?)",
+                UUID.randomUUID().toString(), cascadeUserId.toString(), PolicyService.CODE_TERMS,
+                Timestamp.from(pastWithdrawn), Timestamp.from(pastWithdrawn)
+            );
+            policyService.recordConsents(cascadeUserId, "RECONSENT", validConsents);
+            assertEquals(3, policyService.getUserConsents(cascadeUserId).history().size());
+            authService.deleteUser(cascadeUserId, pw);
+            assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM user_consents WHERE user_id = ?", Integer.class, cascadeUserId.toString()
+            ));
+            cascadeUserId = null;
+
+            // C. RetentionCleanupService: Email send logs (89d keep, exact 90d keep, 91d delete, NULL user_id delete, >500 batch)
+            Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+            jdbcTemplate.update("DELETE FROM email_verification_send_logs WHERE email IN (?, ?)", emailA, emailB);
+            UUID log89 = UUID.randomUUID();
+            UUID log90 = UUID.randomUUID();
+            UUID log91 = UUID.randomUUID();
+            UUID logNull = UUID.randomUUID();
+            insertSendLog(log89, aId, emailA, now.minus(Duration.ofDays(89)));
+            insertSendLog(log90, aId, emailA, now.minus(Duration.ofDays(90)));
+            insertSendLog(log91, aId, emailA, now.minus(Duration.ofDays(91)));
+            insertSendLog(logNull, null, nullLogEmail, now.minus(Duration.ofDays(95)));
+            for (int i = 0; i < 503; i++) {
+                insertSendLog(UUID.randomUUID(), aId, emailA, now.minus(Duration.ofDays(100)));
+            }
+            int purgedLogs = retentionCleanupService.purgeOldEmailSendLogs(now, 500);
+            assertEquals(505, purgedLogs);
+            assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM email_verification_send_logs WHERE id = ?", Integer.class, log89.toString()));
+            assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM email_verification_send_logs WHERE id = ?", Integer.class, log90.toString()));
+            assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM email_verification_send_logs WHERE id = ?", Integer.class, log91.toString()));
+            assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM email_verification_send_logs WHERE id = ?", Integer.class, logNull.toString()));
+            assertEquals(0, retentionCleanupService.purgeOldEmailSendLogs(now, 500));
+
+            // D. RetentionCleanupService: Trash transactions (active keep, 29d keep, exact 30d delete, 31d delete, original_tx_id detach, >500 batch)
+            UUID activeId = UUID.randomUUID();
+            UUID trash29Id = UUID.randomUUID();
+            UUID trash30Id = UUID.randomUUID();
+            UUID trash31Id = UUID.randomUUID();
+            insertOraTx(activeId, aId, null);
+            insertOraTx(trash29Id, aId, now.minus(Duration.ofDays(29)));
+            insertOraTx(trash30Id, aId, now.minus(Duration.ofDays(30)));
+            insertOraTx(trash31Id, aId, now.minus(Duration.ofDays(31)));
+            jdbcTemplate.update("UPDATE transactions SET original_tx_id = ? WHERE id = ?", trash30Id.toString(), activeId.toString());
+            for (int i = 0; i < 503; i++) {
+                insertOraTx(UUID.randomUUID(), aId, now.minus(Duration.ofDays(40)));
+            }
+            int purgedTx = retentionCleanupService.purgeExpiredTrashTransactions(now, 500);
+            assertEquals(505, purgedTx);
+            assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM transactions WHERE id = ?", Integer.class, activeId.toString()));
+            assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM transactions WHERE id = ?", Integer.class, trash29Id.toString()));
+            assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM transactions WHERE id = ?", Integer.class, trash30Id.toString()));
+            assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM transactions WHERE id = ?", Integer.class, trash31Id.toString()));
+            assertNull(jdbcTemplate.queryForObject("SELECT original_tx_id FROM transactions WHERE id = ?", String.class, activeId.toString()));
+            assertEquals(0, retentionCleanupService.purgeExpiredTrashTransactions(now, 500));
+
+            // E. Manual permanent delete guards & original_tx_id detach
+            UUID manualOrigId = UUID.randomUUID();
+            UUID manualChildId = UUID.randomUUID();
+            insertOraTx(manualOrigId, aId, now.minus(Duration.ofDays(1)));
+            insertOraTx(manualChildId, aId, null);
+            jdbcTemplate.update("UPDATE transactions SET original_tx_id = ? WHERE id = ?", manualOrigId.toString(), manualChildId.toString());
+            // Active & cross-user rejected
+            assertThrows(ApiException.class, () -> ledgerService.permanentlyDeleteTransaction(faId, manualChildId));
+            assertThrows(ApiException.class, () -> ledgerService.permanentlyDeleteTransaction(fbId, manualOrigId));
+            // Valid manual permanent delete detaches reference
+            ledgerService.permanentlyDeleteTransaction(faId, manualOrigId);
+            assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM transactions WHERE id = ?", Integer.class, manualOrigId.toString()));
+            assertNull(jdbcTemplate.queryForObject("SELECT original_tx_id FROM transactions WHERE id = ?", String.class, manualChildId.toString()));
+        } finally {
+            jdbcTemplate.update("DELETE FROM email_verification_send_logs WHERE email = ?", nullLogEmail);
+            if (cascadeUserId != null) authService.deleteUser(cascadeUserId, pw);
+            if (aId != null) authService.deleteUser(aId, pw);
+            if (bId != null) authService.deleteUser(bId, pw);
+        }
+    }
+
+    private void insertSendLog(UUID id, UUID userId, String email, Instant createdAt) {
+        jdbcTemplate.update(
+            "INSERT INTO email_verification_send_logs (id, user_id, email, client_ip, send_type, status, created_at) VALUES (?, ?, ?, '127.0.0.1', 'EMAIL_VERIFY', 'SENT', ?)",
+            id.toString(), userId == null ? null : userId.toString(), email, Timestamp.from(createdAt)
+        );
+    }
+
+    private void insertOraTx(UUID id, UUID userId, Instant deletedAt) {
+        jdbcTemplate.update(
+            "INSERT INTO transactions (id, user_id, tx_type, amount, tx_date, title, memo, source_type, deleted_at) VALUES (?, ?, 'EXPENSE', 1000, ?, 'ora-v12-test', '', 'MANUAL', ?)",
+            id.toString(), userId.toString(), java.sql.Date.valueOf(LocalDate.now()), deletedAt == null ? null : Timestamp.from(deletedAt)
+        );
     }
 }

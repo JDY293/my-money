@@ -21,7 +21,7 @@ export const VerifyEmailPage: React.FC = () => {
   const { showToast } = useApp();
   const initialEmail = params.get('email') || '';
   const initialStatus = params.get('status') || '';
-  const token = params.get('token');
+  const [token] = useState<string | null>(() => params.get('token'));
 
   const [targetEmail, setTargetEmail] = useState(initialEmail);
   const [state, setState] = useState<VerifyViewState>(token ? 'loading' : 'waiting');
@@ -30,6 +30,40 @@ export const VerifyEmailPage: React.FC = () => {
   const [resendError, setResendError] = useState('');
   const [resending, setResending] = useState(false);
   const [cooldown, setCooldown] = useState(initialStatus === 'SENT' ? 60 : 0);
+
+  // Security hardening: apply no-referrer while viewing verification page
+  useEffect(() => {
+    const existing = document.querySelector('meta[name="referrer"]') as HTMLMetaElement | null;
+    const prevContent = existing?.getAttribute('content') ?? null;
+    const meta = existing ?? document.createElement('meta');
+    meta.name = 'referrer';
+    meta.content = 'no-referrer';
+    if (!existing) {
+      document.head.appendChild(meta);
+    }
+    return () => {
+      if (existing) {
+        if (prevContent !== null) existing.setAttribute('content', prevContent);
+        else existing.removeAttribute('content');
+      } else {
+        meta.remove();
+      }
+    };
+  }, []);
+
+  // Security hardening: strip token query parameter from browser URL immediately after reading
+  useEffect(() => {
+    if (!token) return;
+    try {
+      const nextUrl = new URL(window.location.href);
+      if (nextUrl.searchParams.has('token')) {
+        nextUrl.searchParams.delete('token');
+        window.history.replaceState(null, '', nextUrl.pathname + nextUrl.search + nextUrl.hash);
+      }
+    } catch {
+      // Ignore URL manipulation errors in restricted environments
+    }
+  }, [token]);
 
   useEffect(() => {
     if (!token) return;

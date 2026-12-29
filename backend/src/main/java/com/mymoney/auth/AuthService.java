@@ -13,6 +13,7 @@ import com.mymoney.common.ApiException;
 import com.mymoney.common.DbValues;
 import com.mymoney.config.AppProperties;
 import com.mymoney.config.JwtService;
+import com.mymoney.policy.PolicyService;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
@@ -36,6 +37,7 @@ public class AuthService {
     private final AppProperties properties;
     private final EmailDeliveryService emailDelivery;
     private final DbValues dbValues;
+    private final PolicyService policyService;
 
     public AuthService(
         NamedParameterJdbcTemplate jdbc,
@@ -43,7 +45,8 @@ public class AuthService {
         JwtService jwtService,
         AppProperties properties,
         EmailDeliveryService emailDelivery,
-        DbValues dbValues
+        DbValues dbValues,
+        PolicyService policyService
     ) {
         this.jdbc = jdbc;
         this.passwordEncoder = passwordEncoder;
@@ -51,9 +54,18 @@ public class AuthService {
         this.properties = properties;
         this.emailDelivery = emailDelivery;
         this.dbValues = dbValues;
+        this.policyService = policyService;
     }
 
     public record LoginBundle(AuthTokenResponse response, String rawRefreshToken) {}
+
+    @Transactional
+    public SignupResponse signupWithConsents(SignupRequest req, String clientIp) {
+        policyService.validateSignupConsents(req.consents());
+        SignupResponse response = signup(req, clientIp);
+        policyService.recordConsents(response.userId(), "SIGNUP", req.consents());
+        return response;
+    }
 
     @Transactional
     public SignupResponse signup(SignupRequest req) {

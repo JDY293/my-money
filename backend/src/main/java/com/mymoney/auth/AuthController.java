@@ -35,7 +35,7 @@ public class AuthController {
 
     @PostMapping("/signup")
     public ResponseEntity<SignupResponse> signup(@Valid @RequestBody SignupRequest req, HttpServletRequest request) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(authService.signup(req, extractClientIp(request)));
+        return ResponseEntity.status(HttpStatus.CREATED).body(authService.signupWithConsents(req, extractClientIp(request)));
     }
 
     @PostMapping("/verify-email")
