@@ -56,6 +56,30 @@ export const TransactionsPage: React.FC = () => {
   const [trashItems, setTrashItems] = useState<Transaction[]>([]);
   const [trashLoading, setTrashLoading] = useState(false);
   const [trashBusyId, setTrashBusyId] = useState<string | null>(null);
+  const [accountLinkModalOpen, setAccountLinkModalOpen] = useState(false);
+  const [selectedLinkAccountId, setSelectedLinkAccountId] = useState('');
+  const [accountLinkBusy, setAccountLinkBusy] = useState(false);
+
+  const openAccountLinkModal = () => {
+    setSelectedLinkAccountId(accounts[0]?.id ?? '');
+    setAccountLinkModalOpen(true);
+  };
+
+  const handleLinkAccount = async () => {
+    if (!selectedTx || !selectedLinkAccountId) return;
+    setAccountLinkBusy(true);
+    try {
+      const updated = await services.transactions.linkAccount(selectedTx.id, selectedLinkAccountId);
+      setSelectedTx(updated);
+      setAccountLinkModalOpen(false);
+      bumpDataVersion();
+      showToast('계좌가 연결되었습니다.', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '계좌 연결에 실패했습니다.', 'error');
+    } finally {
+      setAccountLinkBusy(false);
+    }
+  };
 
   const loadTrash = useCallback(async () => {
     setTrashLoading(true);
@@ -608,7 +632,12 @@ export const TransactionsPage: React.FC = () => {
                   {selectedTx.accountId && accMap[selectedTx.accountId]?.name ? (
                     <strong>{accMap[selectedTx.accountId].name}</strong>
                   ) : (
-                    <Badge variant="warning">계좌 미연결</Badge>
+                    <div className="row" style={{ gap: 6 }}>
+                      <Badge variant="warning">계좌 미연결</Badge>
+                      <Button variant="secondary" size="sm" onClick={openAccountLinkModal}>
+                        계좌 연결
+                      </Button>
+                    </div>
                   )}
                 </div>
               )}
@@ -669,6 +698,49 @@ export const TransactionsPage: React.FC = () => {
       {/* Mobile Filter Sheet */}
       <Modal open={filterSheetOpen} title="상세 필터" onClose={() => setFilterSheetOpen(false)}>
         {filterFormBody}
+      </Modal>
+
+      {/* Manual Account Link Modal (Unlinked Transactions Only) */}
+      <Modal open={accountLinkModalOpen} title="계좌 연결" onClose={() => setAccountLinkModalOpen(false)}>
+        <div className="stack-sm">
+          <div className="text-muted" style={{ fontSize: 12 }}>
+            선택한 계좌로 이 거래의 연결 계좌 정보만 변경됩니다. 금액·유형·날짜·결제수단 스냅샷은 그대로 보존됩니다.
+          </div>
+          {accounts.length === 0 ? (
+            <EmptyState
+              title="등록된 계좌가 없습니다."
+              description="자산 및 계좌 관리에서 계좌를 먼저 등록해 주세요."
+              action={<Button variant="primary" size="sm" onClick={() => navigate('/assets')}>자산 및 계좌 관리</Button>}
+            />
+          ) : (
+            <>
+              <div className="field">
+                <label className="field-label" htmlFor="manual-link-account">연결할 계좌</label>
+                <select
+                  id="manual-link-account"
+                  className="select"
+                  value={selectedLinkAccountId}
+                  onChange={(e) => setSelectedLinkAccountId(e.target.value)}
+                  disabled={accountLinkBusy}
+                >
+                  {accounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name}{acc.maskedAccountNumber ? ` (${acc.maskedAccountNumber})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+                <Button variant="outline" size="sm" onClick={() => setAccountLinkModalOpen(false)} disabled={accountLinkBusy}>
+                  취소
+                </Button>
+                <Button variant="primary" size="sm" loading={accountLinkBusy} onClick={handleLinkAccount}>
+                  연결
+                </Button>
+              </div>
+            </>
+          )}
+        </div>
       </Modal>
 
       {/* Trash Modal (Soft-Deleted Transactions) */}

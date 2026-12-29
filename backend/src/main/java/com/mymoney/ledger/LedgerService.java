@@ -455,6 +455,48 @@ public class LedgerService {
     }
 
     /**
+     * 미연결 거래(account_id IS NULL)를 사용자의 기존 계좌에 수동 연결한다.
+     * - 거래의 account_id(및 updated_at)만 변경하며 금액/유형/날짜/외부ID/결제수단 스냅샷은 보존한다.
+     * - 휴지통 거래, 이체(TRANSFER), 이미 연결된 거래, 타 사용자 계좌는 차단한다.
+     */
+    @Transactional
+    public TransactionDto linkTransactionAccount(UUID userId, UUID txId, UUID accountId) {
+        if (accountId == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "ACCOUNT_REQUIRED", "연결할 계좌를 선택해 주세요.");
+        }
+        TransactionDto tx = getTransaction(userId, txId);
+        if ("TRANSFER".equals(tx.txType())) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_LINK_TX_TYPE", "이체 거래는 단일 계좌 연결 대상이 아닙니다.");
+        }
+        if (tx.accountId() != null) {
+            throw new ApiException(HttpStatus.CONFLICT, "ACCOUNT_ALREADY_LINKED", "이미 계좌가 연결된 거래입니다.");
+        }
+        Long ownedAccount = jdbc.queryForObject(
+            "SELECT COUNT(*) FROM accounts WHERE id = :accId AND user_id = :uid",
+            Map.of("accId", dbValues.idParam(accountId), "uid", dbValues.idParam(userId)),
+            Long.class
+        );
+        if (ownedAccount == null || ownedAccount == 0) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "ACCOUNT_NOT_FOUND", "연결할 계좌를 찾을 수 없습니다.");
+        }
+        int updated = jdbc.update(
+            """
+            UPDATE transactions
+            SET account_id = :accId, updated_at = CURRENT_TIMESTAMP
+            WHERE id = :id AND user_id = :uid AND deleted_at IS NULL AND account_id IS NULL
+            """,
+            new MapSqlParameterSource()
+                .addValue("accId", dbValues.idParam(accountId))
+                .addValue("id", dbValues.idParam(txId))
+                .addValue("uid", dbValues.idParam(userId))
+        );
+        if (updated == 0) {
+            throw new ApiException(HttpStatus.CONFLICT, "ACCOUNT_ALREADY_LINKED", "이미 계좌가 연결되었거나 삭제된 거래입니다.");
+        }
+        return getTransaction(userId, txId);
+    }
+
+    /**
      * 취소·정정 거래와 연결할 수 있는 원거래 후보 목록을 추천한다 (자동 연결하지 않음).
      * - 동일 사용자, 동일 tx_type, 전후 14일 범위, 미취소, 미대체, 순환 참조 제외.
      */

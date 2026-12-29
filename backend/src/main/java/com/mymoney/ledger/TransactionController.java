@@ -107,6 +107,15 @@ public class TransactionController {
         return ledger.unlinkOriginalTransaction(user.id(), id);
     }
 
+    @PutMapping("/{id}/account-link")
+    public TransactionDto linkAccount(
+        @AuthenticationPrincipal AuthenticatedUser user,
+        @PathVariable UUID id,
+        @Valid @RequestBody AccountLinkRequest req
+    ) {
+        return ledger.linkTransactionAccount(user.id(), id, req.accountId());
+    }
+
     @PostMapping("/import/commit")
     public ImportCommitResultDto commitImport(
         @AuthenticationPrincipal AuthenticatedUser user,

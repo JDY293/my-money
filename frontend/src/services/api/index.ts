@@ -178,6 +178,11 @@ export function createApiServices(): ServiceContainer {
         }),
       unlinkOriginalTransaction: (id) =>
         apiRequest<Transaction>(`/transactions/${id}/original-link`, { method: 'DELETE' }),
+      linkAccount: (id, accountId) =>
+        apiRequest<Transaction>(`/transactions/${id}/account-link`, {
+          method: 'PUT',
+          body: JSON.stringify({ accountId }),
+        }),
       exportCsv: (filter) => apiRequest<string>(`/transactions/export/csv${buildTxQuery(filter)}`),
     },
     accounts: {

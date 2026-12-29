@@ -249,6 +249,10 @@ public final class LedgerDtos {
         @NotNull UUID originalTxId
     ) {}
 
+    public record AccountLinkRequest(
+        @NotNull UUID accountId
+    ) {}
+
     public record StatisticsSummaryDto(
         String yearMonth,
         long monthIncome,

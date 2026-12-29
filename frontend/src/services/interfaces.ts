@@ -58,6 +58,7 @@ export interface TransactionService {
   listOriginalCandidates(id: string): Promise<Transaction[]>;
   linkOriginalTransaction(id: string, originalTxId: string): Promise<Transaction>;
   unlinkOriginalTransaction(id: string): Promise<Transaction>;
+  linkAccount(id: string, accountId: string): Promise<Transaction>;
   exportCsv(filter?: TransactionFilter): Promise<string>;
 }
 

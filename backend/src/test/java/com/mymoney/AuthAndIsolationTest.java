@@ -669,4 +669,56 @@ class AuthAndIsolationTest {
         assertEquals(3L, ledgerService.listCategories(user).stream()
             .filter(c -> c.id().equals(cat.id())).findFirst().orElseThrow().transactionCount());
     }
+
+    @Test
+    void manualTransactionAccountLinkEnforcesOwnershipAndPreservesFields() {
+        var userA = authService.signup(new SignupRequest("LinkA", "linka@example.com", "password123")).userId();
+        var userB = authService.signup(new SignupRequest("LinkB", "linkb@example.com", "password123")).userId();
+
+        var accA = ledgerService.createAccount(userA, new com.mymoney.ledger.LedgerDtos.AccountUpsertRequest("내 통장", "입출금 통장", 50000));
+        var accB = ledgerService.createAccount(userB, new com.mymoney.ledger.LedgerDtos.AccountUpsertRequest("남 통장", "입출금 통장", 50000));
+
+        // Create unlinked ANDROID_NOTIFICATION and EXCEL_IMPORT transactions
+        var unlinkedNotif = ledgerService.createTransaction(userA, new TransactionCreateRequest(
+            "EXPENSE", 4500, LocalDate.of(2026, 12, 29), null, null, null, null, "카페", "메모", "ANDROID_NOTIFICATION", "ext-link-1", null
+        ));
+        var unlinkedExcel = ledgerService.createTransaction(userA, new TransactionCreateRequest(
+            "INCOME", 12000, LocalDate.of(2026, 12, 29), null, null, null, null, "환급", "", "EXCEL_IMPORT", null, "hash-link-1"
+        ));
+
+        // 1. Cross-user account link blocked (404)
+        assertEquals(org.springframework.http.HttpStatus.NOT_FOUND, assertThrows(ApiException.class,
+            () -> ledgerService.linkTransactionAccount(userA, unlinkedNotif.id(), accB.id())).getStatus());
+
+        // 2. Non-existent account blocked (404)
+        assertEquals(org.springframework.http.HttpStatus.NOT_FOUND, assertThrows(ApiException.class,
+            () -> ledgerService.linkTransactionAccount(userA, unlinkedNotif.id(), UUID.randomUUID())).getStatus());
+
+        // 3. Successful link updates ONLY account_id & preserves all other fields
+        var linked = ledgerService.linkTransactionAccount(userA, unlinkedNotif.id(), accA.id());
+        assertEquals(accA.id(), linked.accountId());
+        assertEquals(4500L, linked.amount());
+        assertEquals("EXPENSE", linked.txType());
+        assertEquals(LocalDate.of(2026, 12, 29), linked.txDate());
+        assertEquals("카페", linked.title());
+        assertEquals("ANDROID_NOTIFICATION", linked.sourceType());
+        assertEquals("ext-link-1", linked.externalTxId());
+
+        // 4. Re-linking already linked transaction returns 409 Conflict
+        assertEquals(org.springframework.http.HttpStatus.CONFLICT, assertThrows(ApiException.class,
+            () -> ledgerService.linkTransactionAccount(userA, unlinkedNotif.id(), accA.id())).getStatus());
+
+        // 5. EXCEL_IMPORT unlinked transaction also links cleanly and updates balance
+        var linkedExcel = ledgerService.linkTransactionAccount(userA, unlinkedExcel.id(), accA.id());
+        assertEquals(accA.id(), linkedExcel.accountId());
+        assertEquals(57500L, ledgerService.getAccount(userA, accA.id()).balance());
+
+        // 6. Trashed unlinked transaction cannot be linked (404)
+        var trashedUnlinked = ledgerService.createTransaction(userA, new TransactionCreateRequest(
+            "EXPENSE", 1000, LocalDate.of(2026, 12, 29), null, null, null, null, "휴지통", "", "MANUAL", null, null
+        ));
+        ledgerService.deleteTransaction(userA, trashedUnlinked.id());
+        assertEquals(org.springframework.http.HttpStatus.NOT_FOUND, assertThrows(ApiException.class,
+            () -> ledgerService.linkTransactionAccount(userA, trashedUnlinked.id(), accA.id())).getStatus());
+    }
 }

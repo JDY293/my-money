@@ -390,6 +390,15 @@ export function createMockServices(): ServiceContainer {
         target.updatedAt = new Date().toISOString();
         return { ...target };
       },
+      async linkAccount(id, accountId) {
+        const target = mockDb.transactions.find((t) => t.id === id && !t.deletedAt);
+        if (!target) throw new Error('거래를 찾을 수 없습니다.');
+        if (target.accountId) throw new Error('이미 계좌가 연결된 거래입니다.');
+        if (!mockDb.accounts.some((a) => a.id === accountId)) throw new Error('계좌를 찾을 수 없습니다.');
+        target.accountId = accountId;
+        target.updatedAt = new Date().toISOString();
+        return { ...target };
+      },
       async exportCsv(filter) {
         const list = filterTransactions(filter);
         const catMap = Object.fromEntries(mockDb.categories.map((c) => [c.id, c.name]));
