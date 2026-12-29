@@ -64,6 +64,32 @@ class TxStatusAndMigrationTest {
     }
 
     @Test
+    fun migration2To3IsNonDestructiveAndQuarantinesPendingFailedRows() {
+        val executedSql = mutableListOf<String>()
+        val fakeDb = Proxy.newProxyInstance(
+            SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(SupportSQLiteDatabase::class.java)
+        ) { _, method, args ->
+            if (method.name == "execSQL" && args != null && args.isNotEmpty()) {
+                executedSql.add(args[0].toString())
+            }
+            null
+        } as SupportSQLiteDatabase
+
+        CollectorDatabase.MIGRATION_2_3.migrate(fakeDb)
+
+        assertEquals(2, executedSql.size)
+        val alterSql = executedSql[0]
+        val updateSql = executedSql[1]
+        assertTrue(alterSql.contains("ALTER TABLE notification_events ADD COLUMN reviewFlags TEXT NOT NULL DEFAULT '|LEGACY_UNKNOWN|'"))
+        assertTrue(updateSql.contains("UPDATE notification_events SET status = 'REVIEW_REQUIRED' WHERE status IN ('PENDING', 'FAILED')"))
+        for (sql in executedSql) {
+            assertFalse(sql.uppercase().contains("DROP"))
+            assertFalse(sql.uppercase().contains("DELETE"))
+        }
+    }
+
+    @Test
     fun verifiesValidTxStatusSetMatchesBackendContract() {
         assertEquals("NORMAL", SyncWorker.normalizeTxStatus("NORMAL"))
         assertEquals("CANCELED", SyncWorker.normalizeTxStatus("CANCELED"))

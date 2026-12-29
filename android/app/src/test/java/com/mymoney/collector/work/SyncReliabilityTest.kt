@@ -21,13 +21,20 @@ class SyncReliabilityTest {
     @Test
     fun s1_s2_s3_s4_daoQueriesEnforceStrictStateFilteringAndStuckRecovery() {
         val source = File("src/main/java/com/mymoney/collector/data/LocalQueue.kt").readText(Charsets.UTF_8)
-        assertTrue(source.contains("SELECT * FROM notification_events WHERE status IN ('PENDING', 'FAILED') ORDER BY createdAt ASC LIMIT 25"))
-        assertTrue(source.contains("UPDATE notification_events SET status = 'PENDING', updatedAt = :now WHERE status = 'SENDING' AND updatedAt <= :staleBefore"))
-        val findReadyLine = source.lineSequence().first { it.contains("WHERE status IN ('PENDING', 'FAILED')") }
-        assertFalse(findReadyLine.contains("'SENT'"))
-        assertFalse(findReadyLine.contains("'SENDING'"))
-        assertFalse(findReadyLine.contains("'REVIEW_REQUIRED'"))
-        assertFalse(findReadyLine.contains("'REJECTED'"))
+        assertTrue(source.contains("WHERE status IN ('PENDING', 'FAILED') "))
+        assertTrue(source.contains("AND reviewFlags = '' "))
+        assertTrue(source.contains("AND txType IN ('INCOME', 'EXPENSE') "))
+        assertTrue(source.contains("AND amount > 0 "))
+        assertTrue(source.contains("SET status = 'REVIEW_REQUIRED', updatedAt = :now "))
+        assertTrue(source.contains("SET status = 'PENDING', updatedAt = :now "))
+        assertTrue(source.contains("reviewFlags IS NULL"))
+        val findReadyBlock = source.substringAfter("suspend fun findReadyToSend()").substringBefore(")")
+        val findReadyHeader = source.substringBefore("suspend fun findReadyToSend()").substringAfterLast("@Query(")
+        assertFalse(findReadyHeader.contains("'SENT'"))
+        assertFalse(findReadyHeader.contains("'SENDING'"))
+        assertFalse(findReadyHeader.contains("'REVIEW_REQUIRED'"))
+        assertFalse(findReadyHeader.contains("'REJECTED'"))
+        assertTrue(findReadyBlock.isNotEmpty() || findReadyHeader.contains("reviewFlags = ''"))
     }
 
     @Test

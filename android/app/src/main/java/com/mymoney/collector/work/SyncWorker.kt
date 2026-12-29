@@ -68,15 +68,29 @@ class SyncWorker(
 
             try {
                 client.newCall(req).execute().use { res ->
+                    val respBody = runCatching { res.body?.string().orEmpty() }.getOrDefault("")
+                    val isDuplicate = respBody.contains("\"DUPLICATE\"") || respBody.contains("\"duplicate\":true")
                     val decision = decideAfterHttpResponse(res.code, res.isSuccessful, item.retryCount)
                     if (res.isSuccessful) {
                         store.setLastConnectedAt(System.currentTimeMillis())
+                    }
+                    if (store.isKakaoPilotEventPending(item.eventId)) {
+                        val msg = when {
+                            res.isSuccessful && isDuplicate -> "중복 감지(카운트 제외)"
+                            res.isSuccessful -> "성공 (${item.amount}원)"
+                            else -> "실패 (${decision.errorCode ?: "HTTP_${res.code}"})"
+                        }
+                        store.recordKakaoPilotOutcome(item.eventId, item.amount, res.isSuccessful, isDuplicate, msg)
                     }
                     dao.updateState(item.id, decision.nextStatus, decision.nextRetryCount, decision.errorCode)
                     if (decision.shouldRetry) needsRetry = true
                 }
             } catch (ex: Exception) {
-                val decision = decideAfterNetworkError(ex.javaClass.simpleName, item.retryCount)
+                val errorCode = classifyNetworkError(ex)
+                val decision = decideAfterNetworkError(errorCode, item.retryCount)
+                if (store.isKakaoPilotEventPending(item.eventId)) {
+                    store.recordKakaoPilotOutcome(item.eventId, item.amount, false, false, "실패 ($errorCode)")
+                }
                 dao.updateState(item.id, decision.nextStatus, decision.nextRetryCount, decision.errorCode)
                 if (decision.shouldRetry) needsRetry = true
             }
@@ -109,6 +123,9 @@ class SyncWorker(
             when {
                 isSuccessful -> SendDecision(QueueStatus.SENT, currentRetryCount, null, false)
                 code == 401 -> SendDecision(QueueStatus.FAILED, currentRetryCount + 1, "DEVICE_AUTH_FAILED", false)
+                // Do not endlessly retry permanent client errors (4xx except 408 Request Timeout / 429 Too Many Requests)
+                code in 400..499 && code != 408 && code != 429 ->
+                    SendDecision(QueueStatus.FAILED, currentRetryCount + 1, "HTTP_$code", false)
                 else -> SendDecision(
                     QueueStatus.FAILED,
                     currentRetryCount + 1,
@@ -116,6 +133,22 @@ class SyncWorker(
                     currentRetryCount < MAX_AUTO_RETRIES
                 )
             }
+
+        fun classifyNetworkError(ex: Exception): String {
+            val msg = ex.message.orEmpty().lowercase()
+            return when (ex) {
+                is java.net.UnknownHostException -> "DNS_ERROR"
+                is java.net.ConnectException -> "CONNECTION_REFUSED"
+                is java.net.SocketTimeoutException -> "TIMEOUT"
+                is java.net.SocketException -> when {
+                    msg.contains("unreachable") -> "NETWORK_UNREACHABLE"
+                    msg.contains("abort") -> "CONNECTION_ABORTED"
+                    msg.contains("reset") -> "CONNECTION_RESET"
+                    else -> "NETWORK_RESET"
+                }
+                else -> ex.javaClass.simpleName
+            }
+        }
 
         fun decideAfterNetworkError(errorName: String, currentRetryCount: Int): SendDecision =
             SendDecision(
@@ -130,15 +163,27 @@ class SyncWorker(
             return if (normalized in VALID_TX_STATUSES) normalized else "NORMAL"
         }
 
+        fun buildIngestPayloadMap(item: NotificationEventEntity): Map<String, Any> {
+            val map = linkedMapOf<String, Any>(
+                "eventId" to item.eventId,
+                "bankCode" to item.bankCode,
+                "txType" to item.txType,
+                "amount" to item.amount,
+                "occurredDate" to item.occurredDate,
+                "counterparty" to item.counterparty,
+                "memo" to "",
+                "txStatus" to normalizeTxStatus(item.txStatus)
+            )
+            val acct = item.maskedAccountNumber?.trim()
+            if (!acct.isNullOrEmpty()) {
+                map["maskedAccountNumber"] = acct
+            }
+            return map
+        }
+
         fun buildIngestPayload(item: NotificationEventEntity): JSONObject =
-            JSONObject()
-                .put("eventId", item.eventId)
-                .put("bankCode", item.bankCode)
-                .put("txType", item.txType)
-                .put("amount", item.amount)
-                .put("occurredDate", item.occurredDate)
-                .put("counterparty", item.counterparty)
-                .put("memo", "")
-                .put("txStatus", normalizeTxStatus(item.txStatus))
+            JSONObject().apply {
+                buildIngestPayloadMap(item).forEach { (k, v) -> put(k, v) }
+            }
     }
 }
