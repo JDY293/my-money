@@ -9,7 +9,6 @@ import { DashboardPage } from '../pages/ledger/DashboardPage';
 import { TransactionsPage } from '../pages/ledger/TransactionsPage';
 import { BudgetsPage } from '../pages/ledger/BudgetsPage';
 import { BanksPage } from '../pages/banks/BanksPage';
-import { SyncManagementPage } from '../pages/banks/SyncManagementPage';
 import { services } from '../services';
 import { createInitialMockDatabase, mockDb } from '../services/mock/store';
 
@@ -107,16 +106,23 @@ describe('MY-MONEY Phase 1 Frontend', () => {
     expect(screen.getByText(/기존 KFTC Open Banking/)).toBeInTheDocument();
   });
 
-  it('runs manual mock sync in SyncManagementPage', async () => {
-    const user = userEvent.setup();
-    renderWithApp(<SyncManagementPage />, '/banks/sync');
-    expect(await screen.findByText('카카오뱅크')).toBeInTheDocument();
-    const syncBtn = screen.getByRole('button', { name: '수동 동기화' });
-    await user.click(syncBtn);
-    await waitFor(async () => {
-      const logs = await services.sync.listLogs();
-      expect(logs[0].triggerType).toBe('MANUAL');
-      expect(logs[0].isMock).toBe(true);
+  it('redirects removed legacy bank sync routes cleanly via fallback', async () => {
+    const appModule = await import('../App');
+    render(
+      <MemoryRouter initialEntries={['/banks/sync']}>
+        <AppProvider>
+          <Routes>
+            <Route path="/dashboard" element={<div>DASHBOARD_HOME</div>} />
+            <Route path="/login" element={<div>LOGIN_HOME</div>} />
+            <Route path="*" element={<appModule.AuthRedirect />} />
+          </Routes>
+        </AppProvider>
+      </MemoryRouter>
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByText('DASHBOARD_HOME') || screen.queryByText('LOGIN_HOME')
+      ).toBeInTheDocument();
     });
   });
 

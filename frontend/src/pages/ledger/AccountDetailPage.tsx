@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Plus, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Plus } from 'lucide-react';
 import { Badge, Button, Card, EmptyState, ErrorState, PageHeader, SkeletonBlock } from '../../components/ui';
 import { useApp } from '../../context/AppContext';
 import { services } from '../../services';
@@ -50,12 +50,6 @@ export const AccountDetailPage: React.FC = () => {
               <ArrowLeft size={14} aria-hidden="true" />
               목록
             </Link>
-            {account.bankConnectionId && (
-              <Button variant="secondary" size="sm" onClick={() => navigate('/banks/sync')}>
-                <RefreshCw size={14} aria-hidden="true" />
-                동기화 관리
-              </Button>
-            )}
             <Button variant="primary" size="sm" onClick={() => navigate('/transactions/new')}>
               <Plus size={14} aria-hidden="true" />
               거래 등록

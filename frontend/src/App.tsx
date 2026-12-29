@@ -10,10 +10,6 @@ import { ResetPasswordPage } from './pages/auth/ResetPasswordPage';
 import { SignupPage } from './pages/auth/SignupPage';
 import { VerifyEmailPage } from './pages/auth/VerifyEmailPage';
 import { BanksPage } from './pages/banks/BanksPage';
-import { ConnectedAccountsPage } from './pages/banks/ConnectedAccountsPage';
-import { ReconnectBankPage } from './pages/banks/ReconnectBankPage';
-import { SyncHistoryPage } from './pages/banks/SyncHistoryPage';
-import { SyncManagementPage } from './pages/banks/SyncManagementPage';
 import { AccountDetailPage } from './pages/ledger/AccountDetailPage';
 import { AnalyticsPage } from './pages/ledger/AnalyticsPage';
 import { AssetsPage } from './pages/ledger/AssetsPage';
@@ -81,10 +77,6 @@ const AppRoutes: React.FC = () => {
           <Route path="/savings" element={<SavingsPage />} />
 
           <Route path="/banks" element={<BanksPage />} />
-          <Route path="/banks/connected" element={<ConnectedAccountsPage />} />
-          <Route path="/banks/sync" element={<SyncManagementPage />} />
-          <Route path="/banks/sync/history" element={<SyncHistoryPage />} />
-          <Route path="/banks/reconnect/:connectionId" element={<ReconnectBankPage />} />
 
           <Route path="/settings/categories" element={<CategoriesPage />} />
           <Route path="/settings/profile" element={<ProfilePage />} />

@@ -35,10 +35,6 @@ const ROUTE_TITLES: Array<{ match: (p: string) => boolean; title: string; showMo
   { match: (p) => p === '/recurring', title: '반복 거래 관리' },
   { match: (p) => p === '/savings', title: '저축 목표 관리' },
   { match: (p) => p === '/banks', title: '은행 알림 관리' },
-  { match: (p) => p === '/banks/connected', title: '연결된 계좌 (API 보류)' },
-  { match: (p) => p === '/banks/sync', title: 'API 동기화 관리 (보류)' },
-  { match: (p) => p === '/banks/sync/history', title: '금융 API 동기화 이력 (보류)' },
-  { match: (p) => p.startsWith('/banks/reconnect/'), title: '금융 인증 재연결 (보류)' },
   { match: (p) => p === '/settings/categories', title: '카테고리 관리' },
   { match: (p) => p === '/settings/profile', title: '내 정보' },
   { match: (p) => p === '/settings/security', title: '보안 설정' },
@@ -125,7 +121,7 @@ export const AppShell: React.FC = () => {
                 <NavLink
                   key={item.to}
                   to={item.to}
-                  end={item.to === '/banks' || item.to === '/banks/sync' || item.to === '/assets'}
+                  end={item.to === '/banks' || item.to === '/assets'}
                   className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`}
                 >
                   <Icon size={18} strokeWidth={1.75} aria-hidden="true" />

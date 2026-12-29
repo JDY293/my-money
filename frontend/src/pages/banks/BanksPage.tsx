@@ -238,19 +238,6 @@ export const BanksPage: React.FC = () => {
                       >
                         {deviceActive ? '수집 기기 관리' : '기기 등록으로 이동'}
                       </Button>
-                    ) : bank.status === 'EXPIRED' && bank.connectionId ? (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        fullWidth
-                        onClick={() => navigate(`/banks/reconnect/${bank.connectionId}`)}
-                      >
-                        {services.isMockMode ? '재연결 안내 (Mock)' : '재연결 안내'}
-                      </Button>
-                    ) : bank.status === 'CONNECTED' ? (
-                      <Button variant="outline" size="sm" fullWidth onClick={() => navigate('/banks/connected')}>
-                        연동 관리
-                      </Button>
                     ) : services.isMockMode ? (
                       <Button
                         variant="primary"

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { AlertTriangle, ArrowRight, Plus, RefreshCw, Upload } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Plus, Upload } from 'lucide-react';
 import { AssetTrendChart, CategoryDonutChart } from '../../components/charts/Charts';
 import {
   Badge,
@@ -14,7 +14,7 @@ import {
 import { useApp } from '../../context/AppContext';
 import { services } from '../../services';
 import type { Category, DashboardSummary } from '../../types/domain';
-import { formatDateTime, formatKRW, formatSignedKRW } from '../../utils/format';
+import { formatKRW, formatSignedKRW } from '../../utils/format';
 
 export const DashboardPage: React.FC = () => {
   const { yearMonth, dataVersion } = useApp();
@@ -86,10 +86,6 @@ export const DashboardPage: React.FC = () => {
             </div>
           </div>
           <div className="row-wrap">
-            <Button variant="outline" size="sm" onClick={() => navigate('/banks/sync')}>
-              <RefreshCw size={14} aria-hidden="true" />
-              {formatDateTime(data.bankSummary.lastSyncedAt)}
-            </Button>
             <Button variant="primary" size="sm" onClick={() => navigate('/transactions/new')}>
               <Plus size={14} aria-hidden="true" />
               거래 등록
@@ -326,7 +322,6 @@ export const DashboardPage: React.FC = () => {
                   <AlertTriangle size={16} aria-hidden="true" />
                   재연결이 필요한 기관 {data.bankSummary.issueCount}곳
                 </span>
-                <Link to="/banks/sync" className="btn-link font-semibold">확인</Link>
               </div>
             )}
             <div className="row-wrap">
