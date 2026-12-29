@@ -102,8 +102,8 @@ describe('MY-MONEY Phase 1 Frontend', () => {
     for (const name of banks) {
       expect(await screen.findByText(name)).toBeInTheDocument();
     }
-    expect(screen.getAllByText(/우선 검증 대상/).length).toBeGreaterThan(0);
-    expect(screen.getByText(/기존 KFTC Open Banking/)).toBeInTheDocument();
+    expect(screen.getByText('지원 은행별 관리')).toBeInTheDocument();
+    expect(screen.getByText('미지원 · 차단')).toBeInTheDocument();
   });
 
   it('redirects removed legacy bank sync routes cleanly via fallback', async () => {
