@@ -423,6 +423,90 @@ class PolicyAndRetentionTest {
         assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM transactions WHERE id = ?", Integer.class, activeChildId));
     }
 
+    @Test
+    void verificationTokensPurgeOnlyAfter30DaysPastExpiryAndBatchIdempotently() {
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        var u = authService.signup(new SignupRequest("VtUser", "vt@example.com", "password123"), "10.0.0.1");
+        jdbcTemplate.update("DELETE FROM verification_tokens");
+
+        UUID activeId = UUID.randomUUID();
+        UUID exp29Id = UUID.randomUUID();
+        UUID exp30Id = UUID.randomUUID();
+        UUID exp31Id = UUID.randomUUID();
+
+        insertVerificationToken(activeId, u.userId(), "EMAIL_VERIFY", now.plus(Duration.ofDays(1)), null);
+        insertVerificationToken(exp29Id, u.userId(), "EMAIL_VERIFY", now.minus(Duration.ofDays(29)), null);
+        insertVerificationToken(exp30Id, u.userId(), "EMAIL_VERIFY", now.minus(Duration.ofDays(30)), now.minus(Duration.ofDays(30)));
+        insertVerificationToken(exp31Id, u.userId(), "PASSWORD_RESET", now.minus(Duration.ofDays(31)), null);
+        for (int i = 0; i < 503; i++) {
+            insertVerificationToken(UUID.randomUUID(), u.userId(), "EMAIL_VERIFY", now.minus(Duration.ofDays(40)), null);
+        }
+
+        int deleted = cleanupService.purgeExpiredVerificationTokens(now, 500);
+        assertEquals(505, deleted);
+        assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM verification_tokens WHERE id = ?", Integer.class, activeId));
+        assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM verification_tokens WHERE id = ?", Integer.class, exp29Id));
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM verification_tokens WHERE id = ?", Integer.class, exp30Id));
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM verification_tokens WHERE id = ?", Integer.class, exp31Id));
+        assertEquals(0, cleanupService.purgeExpiredVerificationTokens(now, 500));
+    }
+
+    @Test
+    void refreshTokensPurgeRespectingLaterOfExpiresAndRevokedTimestamps() {
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        var u = authService.signup(new SignupRequest("RtUser", "rt@example.com", "password123"), "10.0.0.1");
+        UUID fam = UUID.randomUUID();
+
+        UUID activeId = UUID.randomUUID();
+        UUID exp29Id = UUID.randomUUID();
+        UUID rev29Exp40Id = UUID.randomUUID();
+        UUID rev40Exp29Id = UUID.randomUUID();
+        UUID exp30UnrevokedId = UUID.randomUUID();
+        UUID rev30Exp31Id = UUID.randomUUID();
+        UUID childKeepId = UUID.randomUUID();
+
+        insertRefreshToken(activeId, u.userId(), fam, now.plus(Duration.ofDays(10)), null, null);
+        insertRefreshToken(exp29Id, u.userId(), fam, now.minus(Duration.ofDays(29)), null, null);
+        // revoked 29d ago, expired 40d ago -> later is 29d ago -> MUST BE KEPT!
+        insertRefreshToken(rev29Exp40Id, u.userId(), fam, now.minus(Duration.ofDays(40)), now.minus(Duration.ofDays(29)), null);
+        // revoked 40d ago, expired 29d ago -> later is 29d ago -> MUST BE KEPT!
+        insertRefreshToken(rev40Exp29Id, u.userId(), fam, now.minus(Duration.ofDays(29)), now.minus(Duration.ofDays(40)), null);
+        // expired 30d ago, unrevoked -> DELETED
+        insertRefreshToken(exp30UnrevokedId, u.userId(), fam, now.minus(Duration.ofDays(30)), null, childKeepId);
+        // revoked 30d ago, expired 31d ago -> later is 30d ago -> DELETED
+        insertRefreshToken(rev30Exp31Id, u.userId(), fam, now.minus(Duration.ofDays(31)), now.minus(Duration.ofDays(30)), null);
+        insertRefreshToken(childKeepId, u.userId(), fam, now.plus(Duration.ofDays(7)), null, null);
+        for (int i = 0; i < 503; i++) {
+            insertRefreshToken(UUID.randomUUID(), u.userId(), fam, now.minus(Duration.ofDays(45)), now.minus(Duration.ofDays(45)), null);
+        }
+
+        int deleted = cleanupService.purgeExpiredRefreshTokens(now, 500);
+        assertEquals(505, deleted);
+        assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM refresh_tokens WHERE id = ?", Integer.class, activeId));
+        assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM refresh_tokens WHERE id = ?", Integer.class, exp29Id));
+        assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM refresh_tokens WHERE id = ?", Integer.class, rev29Exp40Id));
+        assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM refresh_tokens WHERE id = ?", Integer.class, rev40Exp29Id));
+        assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM refresh_tokens WHERE id = ?", Integer.class, childKeepId));
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM refresh_tokens WHERE id = ?", Integer.class, exp30UnrevokedId));
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM refresh_tokens WHERE id = ?", Integer.class, rev30Exp31Id));
+        assertEquals(0, cleanupService.purgeExpiredRefreshTokens(now, 500));
+    }
+
+    private void insertVerificationToken(UUID id, UUID userId, String type, Instant expiresAt, Instant usedAt) {
+        jdbcTemplate.update(
+            "INSERT INTO verification_tokens (id, user_id, token_type, token_hash, expires_at, used_at) VALUES (?, ?, ?, ?, ?, ?)",
+            id, userId, type, "h_" + id.toString().replace("-", ""), Timestamp.from(expiresAt), usedAt == null ? null : Timestamp.from(usedAt)
+        );
+    }
+
+    private void insertRefreshToken(UUID id, UUID userId, UUID familyId, Instant expiresAt, Instant revokedAt, UUID replacedBy) {
+        jdbcTemplate.update(
+            "INSERT INTO refresh_tokens (id, user_id, token_hash, family_id, device_label, expires_at, revoked_at, replaced_by) VALUES (?, ?, ?, ?, 'Web', ?, ?, ?)",
+            id, userId, "rt_" + id.toString().replace("-", ""), familyId,
+            Timestamp.from(expiresAt), revokedAt == null ? null : Timestamp.from(revokedAt), replacedBy
+        );
+    }
+
     private void insertTx(UUID id, UUID userId, Instant deletedAt) {
         jdbcTemplate.update(
             """

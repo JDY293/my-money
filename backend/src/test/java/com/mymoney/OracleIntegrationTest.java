@@ -727,12 +727,69 @@ class OracleIntegrationTest {
             ledgerService.permanentlyDeleteTransaction(faId, manualOrigId);
             assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM transactions WHERE id = ?", Integer.class, manualOrigId.toString()));
             assertNull(jdbcTemplate.queryForObject("SELECT original_tx_id FROM transactions WHERE id = ?", String.class, manualChildId.toString()));
+
+            // F. Verification tokens & Refresh tokens retention cleanup on Oracle
+            UUID vtActive = UUID.randomUUID();
+            UUID vt29 = UUID.randomUUID();
+            UUID vt30 = UUID.randomUUID();
+            UUID vt31 = UUID.randomUUID();
+            insertOraVerificationToken(vtActive, aId, "EMAIL_VERIFY", now.plus(Duration.ofDays(1)), null);
+            insertOraVerificationToken(vt29, aId, "EMAIL_VERIFY", now.minus(Duration.ofDays(29)), null);
+            insertOraVerificationToken(vt30, aId, "EMAIL_VERIFY", now.minus(Duration.ofDays(30)), now.minus(Duration.ofDays(30)));
+            insertOraVerificationToken(vt31, aId, "PASSWORD_RESET", now.minus(Duration.ofDays(31)), null);
+            for (int i = 0; i < 503; i++) {
+                insertOraVerificationToken(UUID.randomUUID(), aId, "EMAIL_VERIFY", now.minus(Duration.ofDays(40)), null);
+            }
+            assertEquals(505, retentionCleanupService.purgeExpiredVerificationTokens(now, 500));
+            assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM verification_tokens WHERE id = ?", Integer.class, vtActive.toString()));
+            assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM verification_tokens WHERE id = ?", Integer.class, vt29.toString()));
+            assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM verification_tokens WHERE id = ?", Integer.class, vt30.toString()));
+            assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM verification_tokens WHERE id = ?", Integer.class, vt31.toString()));
+            assertEquals(0, retentionCleanupService.purgeExpiredVerificationTokens(now, 500));
+
+            UUID rtFam = UUID.randomUUID();
+            UUID rtActive = UUID.randomUUID();
+            UUID rtRev29Exp40 = UUID.randomUUID();
+            UUID rtRev40Exp29 = UUID.randomUUID();
+            UUID rtExp30 = UUID.randomUUID();
+            UUID rtRev30Exp31 = UUID.randomUUID();
+            insertOraRefreshToken(rtActive, aId, rtFam, now.plus(Duration.ofDays(10)), null, null);
+            insertOraRefreshToken(rtRev29Exp40, aId, rtFam, now.minus(Duration.ofDays(40)), now.minus(Duration.ofDays(29)), null);
+            insertOraRefreshToken(rtRev40Exp29, aId, rtFam, now.minus(Duration.ofDays(29)), now.minus(Duration.ofDays(40)), null);
+            insertOraRefreshToken(rtExp30, aId, rtFam, now.minus(Duration.ofDays(30)), null, rtActive);
+            insertOraRefreshToken(rtRev30Exp31, aId, rtFam, now.minus(Duration.ofDays(31)), now.minus(Duration.ofDays(30)), null);
+            for (int i = 0; i < 503; i++) {
+                insertOraRefreshToken(UUID.randomUUID(), aId, rtFam, now.minus(Duration.ofDays(45)), now.minus(Duration.ofDays(45)), null);
+            }
+            assertEquals(505, retentionCleanupService.purgeExpiredRefreshTokens(now, 500));
+            assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM refresh_tokens WHERE id = ?", Integer.class, rtActive.toString()));
+            assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM refresh_tokens WHERE id = ?", Integer.class, rtRev29Exp40.toString()));
+            assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM refresh_tokens WHERE id = ?", Integer.class, rtRev40Exp29.toString()));
+            assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM refresh_tokens WHERE id = ?", Integer.class, rtExp30.toString()));
+            assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM refresh_tokens WHERE id = ?", Integer.class, rtRev30Exp31.toString()));
+            assertEquals(0, retentionCleanupService.purgeExpiredRefreshTokens(now, 500));
         } finally {
             jdbcTemplate.update("DELETE FROM email_verification_send_logs WHERE email = ?", nullLogEmail);
             if (cascadeUserId != null) authService.deleteUser(cascadeUserId, pw);
             if (aId != null) authService.deleteUser(aId, pw);
             if (bId != null) authService.deleteUser(bId, pw);
         }
+    }
+
+    private void insertOraVerificationToken(UUID id, UUID userId, String type, Instant expiresAt, Instant usedAt) {
+        jdbcTemplate.update(
+            "INSERT INTO verification_tokens (id, user_id, token_type, token_hash, expires_at, used_at) VALUES (?, ?, ?, ?, ?, ?)",
+            id.toString(), userId.toString(), type, "ovt_" + id.toString().replace("-", ""),
+            Timestamp.from(expiresAt), usedAt == null ? null : Timestamp.from(usedAt)
+        );
+    }
+
+    private void insertOraRefreshToken(UUID id, UUID userId, UUID familyId, Instant expiresAt, Instant revokedAt, UUID replacedBy) {
+        jdbcTemplate.update(
+            "INSERT INTO refresh_tokens (id, user_id, token_hash, family_id, device_label, expires_at, revoked_at, replaced_by) VALUES (?, ?, ?, ?, 'OracleIT', ?, ?, ?)",
+            id.toString(), userId.toString(), "ort_" + id.toString().replace("-", ""), familyId.toString(),
+            Timestamp.from(expiresAt), revokedAt == null ? null : Timestamp.from(revokedAt), replacedBy == null ? null : replacedBy.toString()
+        );
     }
 
     private void insertSendLog(UUID id, UUID userId, String email, Instant createdAt) {

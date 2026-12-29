@@ -36,6 +36,8 @@ public class PolicyService {
     public static final String EFFECTIVE_DATE = "2026-12-29";
     public static final int EMAIL_LOG_RETENTION_DAYS = 90;
     public static final int TRASH_RETENTION_DAYS = 30;
+    public static final int VERIFICATION_TOKEN_RETENTION_DAYS = 30;
+    public static final int REFRESH_TOKEN_RETENTION_DAYS = 30;
 
     private static final Set<String> VALID_CODES = Set.of(CODE_TERMS, CODE_PRIVACY);
     private static final Set<String> VALID_SOURCES = Set.of("SIGNUP", "SETTINGS", "RECONSENT");

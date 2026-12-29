@@ -35,5 +35,15 @@ public class RetentionScheduler {
         } catch (Exception ex) {
             log.error("Retention purge failed target=trash_transactions error={}", ex.getClass().getSimpleName());
         }
+        try {
+            cleanupService.purgeExpiredVerificationTokens(now);
+        } catch (Exception ex) {
+            log.error("Retention purge failed target=verification_tokens error={}", ex.getClass().getSimpleName());
+        }
+        try {
+            cleanupService.purgeExpiredRefreshTokens(now);
+        } catch (Exception ex) {
+            log.error("Retention purge failed target=refresh_tokens error={}", ex.getClass().getSimpleName());
+        }
     }
 }
