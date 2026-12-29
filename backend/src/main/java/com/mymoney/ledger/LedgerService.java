@@ -68,6 +68,7 @@ public class LedgerService {
                     DbValues.getBool(rs, "is_active"),
                     DbValues.getBool(rs, "is_hidden"),
                     DbValues.getUuid(rs, "bank_connection_id"),
+                    rs.getString("bank_code"),
                     rs.getString("bank_name"),
                     rs.getString("masked_account_number"),
                     DbValues.getInstant(rs, "last_synced_at"),
@@ -84,13 +85,38 @@ public class LedgerService {
             .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ACCOUNT_NOT_FOUND", "계좌를 찾을 수 없습니다."));
     }
 
+    private static final Set<String> SUPPORTED_ACCOUNT_BANK_CODES = Set.of("KAKAOBANK", "IBK", "WOORI");
+
+    private String normalizeAccountBankCode(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        String normalized = raw.trim().toUpperCase(Locale.ROOT);
+        if (!SUPPORTED_ACCOUNT_BANK_CODES.contains(normalized)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "UNSUPPORTED_BANK_CODE", "지원하지 않는 은행 코드입니다.");
+        }
+        return normalized;
+    }
+
+    private String normalizeAccountNumberField(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        String trimmed = raw.trim();
+        if (trimmed.length() > 64) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_ACCOUNT_NUMBER", "계좌번호는 최대 64자까지 입력할 수 있습니다.");
+        }
+        if (!trimmed.matches("[0-9*\\-\\s]+")) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_ACCOUNT_NUMBER", "계좌번호는 숫자, '-', '*'만 입력할 수 있습니다.");
+        }
+        return trimmed;
+    }
+
     @Transactional
     public AccountDto createAccount(UUID userId, AccountUpsertRequest req) {
         UUID id = UUID.randomUUID();
+        String bankCode = normalizeAccountBankCode(req.bankCode());
+        String maskedAccountNumber = normalizeAccountNumberField(req.maskedAccountNumber());
         jdbc.update(
             """
-            INSERT INTO accounts (id, user_id, name, account_type, initial_balance, is_active)
-            VALUES (:id, :uid, :name, :type, :init, :isActive)
+            INSERT INTO accounts (id, user_id, name, account_type, initial_balance, bank_code, masked_account_number, is_active)
+            VALUES (:id, :uid, :name, :type, :init, :bankCode, :maskedAcc, :isActive)
             """,
             new MapSqlParameterSource()
                 .addValue("id", dbValues.idParam(id))
@@ -98,6 +124,8 @@ public class LedgerService {
                 .addValue("name", req.name().trim())
                 .addValue("type", req.accountType().trim())
                 .addValue("init", req.initialBalance())
+                .addValue("bankCode", bankCode)
+                .addValue("maskedAcc", maskedAccountNumber)
                 .addValue("isActive", dbValues.boolParam(true))
         );
         return getAccount(userId, id);
@@ -105,16 +133,22 @@ public class LedgerService {
 
     @Transactional
     public AccountDto updateAccount(UUID userId, UUID id, AccountUpsertRequest req) {
+        String bankCode = normalizeAccountBankCode(req.bankCode());
+        String maskedAccountNumber = normalizeAccountNumberField(req.maskedAccountNumber());
         int updated = jdbc.update(
             """
             UPDATE accounts
-            SET name = :name, account_type = :type, initial_balance = :init, updated_at = CURRENT_TIMESTAMP
+            SET name = :name, account_type = :type, initial_balance = :init,
+                bank_code = :bankCode, masked_account_number = :maskedAcc,
+                updated_at = CURRENT_TIMESTAMP
             WHERE id = :id AND user_id = :uid
             """,
             new MapSqlParameterSource()
                 .addValue("name", req.name().trim())
                 .addValue("type", req.accountType().trim())
                 .addValue("init", req.initialBalance())
+                .addValue("bankCode", bankCode)
+                .addValue("maskedAcc", maskedAccountNumber)
                 .addValue("id", dbValues.idParam(id))
                 .addValue("uid", dbValues.idParam(userId))
         );
@@ -152,7 +186,7 @@ public class LedgerService {
     public List<CategoryDto> listCategories(UUID userId) {
         return jdbc.query(
             """
-            SELECT c.*, (SELECT COUNT(*) FROM transactions t WHERE t.user_id = :uid AND t.category_id = c.id) AS tx_count
+            SELECT c.*, (SELECT COUNT(*) FROM transactions t WHERE t.user_id = :uid AND t.category_id = c.id AND t.deleted_at IS NULL) AS tx_count
             FROM categories c
             WHERE c.user_id = :uid
             ORDER BY c.tx_type ASC, c.created_at ASC
@@ -218,7 +252,7 @@ public class LedgerService {
         UUID accountId,
         String query
     ) {
-        StringBuilder sql = new StringBuilder("SELECT * FROM transactions WHERE user_id = :uid");
+        StringBuilder sql = new StringBuilder("SELECT * FROM transactions WHERE user_id = :uid AND deleted_at IS NULL");
         MapSqlParameterSource params = new MapSqlParameterSource().addValue("uid", dbValues.idParam(userId));
 
         if (from == null && to == null && yearMonth != null && yearMonth.matches("\\d{4}-\\d{2}")) {
@@ -257,7 +291,7 @@ public class LedgerService {
 
     public TransactionDto getTransaction(UUID userId, UUID id) {
         List<TransactionDto> list = jdbc.query(
-            "SELECT * FROM transactions WHERE id = :id AND user_id = :uid",
+            "SELECT * FROM transactions WHERE id = :id AND user_id = :uid AND deleted_at IS NULL",
             Map.of("id", dbValues.idParam(id), "uid", dbValues.idParam(userId)),
             this::mapTx
         );
@@ -346,13 +380,284 @@ public class LedgerService {
         return getTransaction(userId, id);
     }
 
+    /**
+     * 일반 거래 삭제: 영구 삭제하지 않고 휴지통으로 이동한다 (deleted_at 기록).
+     * 계좌 연결(account_id), 금액, 유형, 결제수단 스냅샷, 외부 ID 등 모든 필드를 보존한다.
+     */
     @Transactional
     public void deleteTransaction(UUID userId, UUID id) {
-        int deleted = jdbc.update(
-            "DELETE FROM transactions WHERE id = :id AND user_id = :uid",
+        int updated = jdbc.update(
+            """
+            UPDATE transactions
+            SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+            WHERE id = :id AND user_id = :uid AND deleted_at IS NULL
+            """,
             Map.of("id", dbValues.idParam(id), "uid", dbValues.idParam(userId))
         );
-        if (deleted == 0) throw new ApiException(HttpStatus.NOT_FOUND, "TX_NOT_FOUND", "거래를 찾을 수 없습니다.");
+        if (updated == 0) throw new ApiException(HttpStatus.NOT_FOUND, "TX_NOT_FOUND", "거래를 찾을 수 없습니다.");
+    }
+
+    public List<TransactionDto> listTrashedTransactions(UUID userId) {
+        return jdbc.query(
+            """
+            SELECT * FROM transactions
+            WHERE user_id = :uid AND deleted_at IS NOT NULL
+            ORDER BY deleted_at DESC, created_at DESC
+            """,
+            Map.of("uid", dbValues.idParam(userId)),
+            this::mapTx
+        );
+    }
+
+    @Transactional
+    public TransactionDto restoreTransaction(UUID userId, UUID id) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+            "SELECT id, deleted_at FROM transactions WHERE id = :id AND user_id = :uid",
+            Map.of("id", dbValues.idParam(id), "uid", dbValues.idParam(userId))
+        );
+        if (rows.isEmpty()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "TX_NOT_FOUND", "복구할 거래를 찾을 수 없습니다.");
+        }
+        if (rows.get(0).get("deleted_at") == null) {
+            throw new ApiException(HttpStatus.CONFLICT, "TX_ALREADY_ACTIVE", "이미 복구된 거래입니다.");
+        }
+        int updated = jdbc.update(
+            """
+            UPDATE transactions
+            SET deleted_at = NULL, updated_at = CURRENT_TIMESTAMP
+            WHERE id = :id AND user_id = :uid AND deleted_at IS NOT NULL
+            """,
+            Map.of("id", dbValues.idParam(id), "uid", dbValues.idParam(userId))
+        );
+        if (updated == 0) {
+            throw new ApiException(
+                HttpStatus.CONFLICT,
+                "TX_RESTORE_CONFLICT",
+                "동시 요청으로 인해 이미 복구되었거나 영구 삭제된 거래입니다."
+            );
+        }
+        return getTransaction(userId, id);
+    }
+
+    /**
+     * 휴지통 내 거래에 한해서만 영구 삭제를 허용한다.
+     * 활성(미삭제) 거래를 실수로 영구 삭제할 수 없다.
+     */
+    @Transactional
+    public void permanentlyDeleteTransaction(UUID userId, UUID id) {
+        int deleted = jdbc.update(
+            "DELETE FROM transactions WHERE id = :id AND user_id = :uid AND deleted_at IS NOT NULL",
+            Map.of("id", dbValues.idParam(id), "uid", dbValues.idParam(userId))
+        );
+        if (deleted == 0) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "TRASH_TX_NOT_FOUND", "휴지통에서 영구 삭제할 거래를 찾을 수 없습니다.");
+        }
+    }
+
+    /**
+     * 취소·정정 거래와 연결할 수 있는 원거래 후보 목록을 추천한다 (자동 연결하지 않음).
+     * - 동일 사용자, 동일 tx_type, 전후 14일 범위, 미취소, 미대체, 순환 참조 제외.
+     */
+    public List<TransactionDto> listOriginalCandidates(UUID userId, UUID txId) {
+        TransactionDto target = getTransaction(userId, txId);
+        if (!"CANCELED".equals(target.txStatus()) && !"CORRECTED".equals(target.txStatus())) {
+            throw new ApiException(
+                HttpStatus.BAD_REQUEST,
+                "INVALID_LINK_STATUS",
+                "취소(CANCELED) 또는 정정(CORRECTED) 거래만 원거래 후보를 조회할 수 있습니다."
+            );
+        }
+        LocalDate from = target.txDate().minusDays(14);
+        LocalDate to = target.txDate().plusDays(14);
+        List<TransactionDto> allUserTxs = listTransactions(userId, null, null, null, null, null, null, null);
+        Set<UUID> superseded = supersededTxIds(allUserTxs);
+        Map<UUID, UUID> parentMap = new HashMap<>();
+        for (TransactionDto t : allUserTxs) {
+            if (t.originalTxId() != null) {
+                parentMap.put(t.id(), t.originalTxId());
+            }
+        }
+        return allUserTxs.stream()
+            .filter(t -> !t.id().equals(target.id()))
+            .filter(t -> isEligibleOriginalTypeAndAmount(target.txStatus(), target.txType(), target.amount(), t.txType(), t.amount()))
+            .filter(t -> !"CANCELED".equals(t.txStatus()))
+            .filter(t -> !superseded.contains(t.id()))
+            .filter(t -> !t.txDate().isBefore(from) && !t.txDate().isAfter(to))
+            .filter(t -> !wouldCreateCycle(target.id(), t.id(), parentMap))
+            .sorted(Comparator
+                .comparingLong((TransactionDto t) -> Math.abs(t.amount() - target.amount()))
+                .thenComparingLong(t -> Math.abs(java.time.temporal.ChronoUnit.DAYS.between(t.txDate(), target.txDate()))))
+            .limit(20)
+            .toList();
+    }
+
+    /**
+     * 취소·정정 거래를 원거래와 연결한다 (이력 보존형: 원거래를 수정·삭제하지 않음).
+     * - 두 행을 정렬된 UUID 순서로 FOR UPDATE 잠금하여 교착 없이 동시 연결을 직렬화한다.
+     * - H2 / PostgreSQL / Oracle 공통 호환.
+     */
+    @Transactional
+    public TransactionDto linkOriginalTransaction(UUID userId, UUID txId, UUID originalTxId) {
+        if (originalTxId == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "ORIGINAL_TX_REQUIRED", "연결할 원거래 ID가 필요합니다.");
+        }
+        if (txId.equals(originalTxId)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "SELF_LINK_NOT_ALLOWED", "자기 자신을 원거래로 연결할 수 없습니다.");
+        }
+
+        // Deterministic lock order prevents deadlocks across concurrent requests
+        UUID first = txId.toString().compareTo(originalTxId.toString()) <= 0 ? txId : originalTxId;
+        UUID second = first.equals(txId) ? originalTxId : txId;
+        Map<String, Object> firstRow = lockUserTransactionForUpdate(userId, first);
+        Map<String, Object> secondRow = lockUserTransactionForUpdate(userId, second);
+
+        Map<String, Object> targetRow = first.equals(txId) ? firstRow : secondRow;
+        Map<String, Object> originalRow = first.equals(originalTxId) ? firstRow : secondRow;
+
+        if (targetRow == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "TX_NOT_FOUND", "연결할 거래를 찾을 수 없습니다.");
+        }
+        if (originalRow == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "ORIGINAL_TX_NOT_FOUND", "원거래를 찾을 수 없거나 접근 권한이 없습니다.");
+        }
+
+        String targetStatus = (String) targetRow.get("tx_status");
+        if (!"CANCELED".equals(targetStatus) && !"CORRECTED".equals(targetStatus)) {
+            throw new ApiException(
+                HttpStatus.BAD_REQUEST,
+                "INVALID_LINK_STATUS",
+                "취소(CANCELED) 또는 정정(CORRECTED) 거래만 원거래에 연결할 수 있습니다."
+            );
+        }
+        if (targetRow.get("original_tx_id") != null) {
+            throw new ApiException(
+                HttpStatus.CONFLICT,
+                "ALREADY_LINKED",
+                "이미 원거래와 연결된 거래입니다. 먼저 연결을 해제해 주세요."
+            );
+        }
+
+        String originalStatus = (String) originalRow.get("tx_status");
+        if ("CANCELED".equals(originalStatus)) {
+            throw new ApiException(
+                HttpStatus.BAD_REQUEST,
+                "INVALID_ORIGINAL_STATUS",
+                "취소된 거래는 원거래로 연결할 수 없습니다."
+            );
+        }
+
+        Integer existingChildCount = jdbc.queryForObject(
+            "SELECT COUNT(*) FROM transactions WHERE user_id = :uid AND original_tx_id = :origId AND deleted_at IS NULL",
+            Map.of("uid", dbValues.idParam(userId), "origId", dbValues.idParam(originalTxId)),
+            Integer.class
+        );
+        if (existingChildCount != null && existingChildCount > 0) {
+            throw new ApiException(
+                HttpStatus.CONFLICT,
+                "ORIGINAL_ALREADY_SUPERSEDED",
+                "이미 다른 취소·정정 거래와 연결된 원거래입니다."
+            );
+        }
+
+        String targetType = (String) targetRow.get("tx_type");
+        long targetAmount = ((Number) targetRow.get("amount")).longValue();
+        String originalType = (String) originalRow.get("tx_type");
+        long originalAmount = ((Number) originalRow.get("amount")).longValue();
+        if (!isEligibleOriginalTypeAndAmount(targetStatus, targetType, targetAmount, originalType, originalAmount)) {
+            throw new ApiException(
+                HttpStatus.BAD_REQUEST,
+                "INVALID_ORIGINAL_TYPE_OR_AMOUNT",
+                "다른 유형의 원거래 연결은 전액 취소(CANCELED) 거래에서 금액이 일치할 때만 가능합니다."
+            );
+        }
+
+        // Prevent circular reference chains (e.g. A -> B -> A)
+        if (hasAncestor(userId, originalTxId, txId)) {
+            throw new ApiException(
+                HttpStatus.BAD_REQUEST,
+                "CIRCULAR_LINK_DETECTED",
+                "순환 참조가 발생하는 원거래 연결은 허용되지 않습니다."
+            );
+        }
+
+        int updated = jdbc.update(
+            """
+            UPDATE transactions
+            SET original_tx_id = :origId, updated_at = CURRENT_TIMESTAMP
+            WHERE id = :id AND user_id = :uid AND original_tx_id IS NULL
+            """,
+            new MapSqlParameterSource()
+                .addValue("origId", dbValues.idParam(originalTxId))
+                .addValue("id", dbValues.idParam(txId))
+                .addValue("uid", dbValues.idParam(userId))
+        );
+        if (updated == 0) {
+            throw new ApiException(HttpStatus.CONFLICT, "ALREADY_LINKED", "이미 다른 요청에 의해 연결된 거래입니다.");
+        }
+        return getTransaction(userId, txId);
+    }
+
+    /**
+     * 취소·정정 거래와 원거래의 연결만 해제한다 (거래 자체는 보존).
+     */
+    @Transactional
+    public TransactionDto unlinkOriginalTransaction(UUID userId, UUID txId) {
+        getTransaction(userId, txId);
+        jdbc.update(
+            """
+            UPDATE transactions
+            SET original_tx_id = NULL, updated_at = CURRENT_TIMESTAMP
+            WHERE id = :id AND user_id = :uid
+            """,
+            Map.of("id", dbValues.idParam(txId), "uid", dbValues.idParam(userId))
+        );
+        return getTransaction(userId, txId);
+    }
+
+    private Map<String, Object> lockUserTransactionForUpdate(UUID userId, UUID txId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+            """
+            SELECT id, user_id, tx_type, amount, tx_status, original_tx_id
+            FROM transactions
+            WHERE id = :id AND user_id = :uid AND deleted_at IS NULL
+            FOR UPDATE
+            """,
+            Map.of("id", dbValues.idParam(txId), "uid", dbValues.idParam(userId))
+        );
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    private boolean hasAncestor(UUID userId, UUID startId, UUID targetAncestorId) {
+        UUID current = startId;
+        Set<UUID> visited = new HashSet<>();
+        int steps = 0;
+        while (current != null && steps < 64 && visited.add(current)) {
+            if (current.equals(targetAncestorId)) {
+                return true;
+            }
+            List<String> parents = jdbc.queryForList(
+                "SELECT original_tx_id FROM transactions WHERE id = :id AND user_id = :uid AND deleted_at IS NULL",
+                Map.of("id", dbValues.idParam(current), "uid", dbValues.idParam(userId)),
+                String.class
+            );
+            current = (parents.isEmpty() || parents.get(0) == null) ? null : DbValues.toUuid(parents.get(0));
+            steps++;
+        }
+        return false;
+    }
+
+    private boolean wouldCreateCycle(UUID childId, UUID candidateOriginalId, Map<UUID, UUID> parentMap) {
+        UUID current = candidateOriginalId;
+        Set<UUID> visited = new HashSet<>();
+        int steps = 0;
+        while (current != null && steps < 64 && visited.add(current)) {
+            if (current.equals(childId)) {
+                return true;
+            }
+            current = parentMap.get(current);
+            steps++;
+        }
+        return false;
     }
 
     @Transactional
@@ -406,6 +711,10 @@ public class LedgerService {
 
     // ---- Budgets ----
     public BudgetDto getMonthBudget(UUID userId, String yearMonth) {
+        return getMonthBudget(userId, yearMonth, loadSupersededTxIds(userId));
+    }
+
+    private BudgetDto getMonthBudget(UUID userId, String yearMonth, Set<UUID> superseded) {
         List<Map<String, Object>> rows = jdbc.queryForList(
             "SELECT id, amount FROM budgets WHERE user_id = :uid AND year_month = :ym AND category_id IS NULL",
             new MapSqlParameterSource().addValue("uid", dbValues.idParam(userId)).addValue("ym", yearMonth)
@@ -413,7 +722,6 @@ public class LedgerService {
         if (rows.isEmpty()) return null;
         long amount = ((Number) rows.get(0).get("amount")).longValue();
         List<TransactionDto> expTxs = listTransactions(userId, yearMonth, null, null, "EXPENSE", null, null, null);
-        Set<UUID> superseded = supersededTxIds(listTransactions(userId, yearMonth, null, null, null, null, null, null));
         long spent = expTxs.stream().filter(t -> isEffectiveTx(t, superseded)).mapToLong(TransactionDto::amount).sum();
         int rate = amount > 0 ? (int) Math.round((spent * 100.0) / amount) : 0;
         return new BudgetDto(DbValues.toUuid(rows.get(0).get("id")), yearMonth, null, amount, spent, amount - spent, rate);
@@ -673,8 +981,8 @@ public class LedgerService {
     public DashboardSummaryDto getDashboard(UUID userId, String yearMonth) {
         List<AccountDto> accounts = listAccounts(userId);
         long totalBal = accounts.stream().filter(AccountDto::isActive).mapToLong(AccountDto::balance).sum();
+        Set<UUID> superseded = loadSupersededTxIds(userId);
         List<TransactionDto> monthTxs = listTransactions(userId, yearMonth, null, null, null, null, null, null);
-        Set<UUID> superseded = supersededTxIds(monthTxs);
         long income = monthTxs.stream().filter(t -> isEffectiveTx(t, superseded) && "INCOME".equals(t.txType())).mapToLong(TransactionDto::amount).sum();
         long expense = monthTxs.stream().filter(t -> isEffectiveTx(t, superseded) && "EXPENSE".equals(t.txType())).mapToLong(TransactionDto::amount).sum();
         List<SavingsGoalDto> goals = listSavingsGoals(userId);
@@ -701,12 +1009,12 @@ public class LedgerService {
 
         return new DashboardSummaryDto(
             yearMonth, totalBal, totalBal, income, expense, income - expense,
-            getMonthBudget(userId, yearMonth),
+            getMonthBudget(userId, yearMonth, superseded),
             savTarget, savCur, savRate,
             monthTxs.stream().limit(5).toList(),
             accounts,
-            buildSeries(userId, yearMonth, 6, totalBal),
-            buildBreakdown(userId, monthTxs, "EXPENSE").stream().limit(5).toList(),
+            buildSeries(userId, yearMonth, 6, totalBal, superseded),
+            buildBreakdown(userId, monthTxs, "EXPENSE", superseded).stream().limit(5).toList(),
             new BankSummaryDto(
                 BankCatalog.ALL.size(),
                 connected != null ? connected : 0,
@@ -721,32 +1029,39 @@ public class LedgerService {
         YearMonth ym = YearMonth.parse(yearMonth);
         String year = yearMonth.substring(0, 4);
         String prevYm = ym.minusMonths(1).toString();
+        Set<UUID> superseded = loadSupersededTxIds(userId);
         List<TransactionDto> monthTxs = listTransactions(userId, yearMonth, null, null, null, null, null, null);
-        Set<UUID> superseded = supersededTxIds(monthTxs);
         long income = monthTxs.stream().filter(t -> isEffectiveTx(t, superseded) && "INCOME".equals(t.txType())).mapToLong(TransactionDto::amount).sum();
         long expense = monthTxs.stream().filter(t -> isEffectiveTx(t, superseded) && "EXPENSE".equals(t.txType())).mapToLong(TransactionDto::amount).sum();
-        long prevExp = listTransactions(userId, prevYm, null, null, "EXPENSE", null, null, null)
-            .stream().mapToLong(TransactionDto::amount).sum();
+        List<TransactionDto> prevMonthTxs = listTransactions(userId, prevYm, null, null, null, null, null, null);
+        long prevExp = prevMonthTxs.stream()
+            .filter(t -> isEffectiveTx(t, superseded) && "EXPENSE".equals(t.txType()))
+            .mapToLong(TransactionDto::amount).sum();
         List<TransactionDto> yearTxs = listTransactions(
             userId, null, LocalDate.of(Integer.parseInt(year), 1, 1), LocalDate.of(Integer.parseInt(year), 12, 31),
             null, null, null, null
         );
+        long yearIncome = yearTxs.stream()
+            .filter(t -> isEffectiveTx(t, superseded) && "INCOME".equals(t.txType()))
+            .mapToLong(TransactionDto::amount).sum();
+        long yearExpense = yearTxs.stream()
+            .filter(t -> isEffectiveTx(t, superseded) && "EXPENSE".equals(t.txType()))
+            .mapToLong(TransactionDto::amount).sum();
         long totalBal = listAccounts(userId).stream().filter(AccountDto::isActive).mapToLong(AccountDto::balance).sum();
         return new StatisticsSummaryDto(
             yearMonth, income, expense, income - expense,
             income > 0 ? (int) Math.round(((income - expense) * 100.0) / income) : 0,
             expense - prevExp,
-            yearTxs.stream().filter(t -> "INCOME".equals(t.txType())).mapToLong(TransactionDto::amount).sum(),
-            yearTxs.stream().filter(t -> "EXPENSE".equals(t.txType())).mapToLong(TransactionDto::amount).sum(),
-            buildBreakdown(userId, monthTxs, "EXPENSE"),
-            buildBreakdown(userId, monthTxs, "INCOME"),
-            buildSeries(userId, yearMonth, 6, totalBal),
-            buildSeries(userId, yearMonth, 12, totalBal)
+            yearIncome,
+            yearExpense,
+            buildBreakdown(userId, monthTxs, "EXPENSE", superseded),
+            buildBreakdown(userId, monthTxs, "INCOME", superseded),
+            buildSeries(userId, yearMonth, 6, totalBal, superseded),
+            buildSeries(userId, yearMonth, 12, totalBal, superseded)
         );
     }
 
-    private List<CategoryBreakdownDto> buildBreakdown(UUID userId, List<TransactionDto> txs, String type) {
-        Set<UUID> superseded = supersededTxIds(txs);
+    private List<CategoryBreakdownDto> buildBreakdown(UUID userId, List<TransactionDto> txs, String type, Set<UUID> superseded) {
         List<TransactionDto> filtered = txs.stream().filter(t -> isEffectiveTx(t, superseded) && type.equals(t.txType())).toList();
         long total = filtered.stream().mapToLong(TransactionDto::amount).sum();
         if (total <= 0) return List.of();
@@ -772,14 +1087,13 @@ public class LedgerService {
         return out;
     }
 
-    private List<MonthlyPointDto> buildSeries(UUID userId, String endYearMonth, int count, long currentTotalAssets) {
+    private List<MonthlyPointDto> buildSeries(UUID userId, String endYearMonth, int count, long currentTotalAssets, Set<UUID> superseded) {
         YearMonth end = YearMonth.parse(endYearMonth);
         List<MonthlyPointDto> raw = new ArrayList<>();
         for (int i = count - 1; i >= 0; i--) {
             YearMonth ym = end.minusMonths(i);
             String ymStr = ym.toString();
             List<TransactionDto> txs = listTransactions(userId, ymStr, null, null, null, null, null, null);
-            Set<UUID> superseded = supersededTxIds(txs);
             long inc = txs.stream().filter(t -> isEffectiveTx(t, superseded) && "INCOME".equals(t.txType())).mapToLong(TransactionDto::amount).sum();
             long exp = txs.stream().filter(t -> isEffectiveTx(t, superseded) && "EXPENSE".equals(t.txType())).mapToLong(TransactionDto::amount).sum();
             raw.add(new MonthlyPointDto(ymStr, ym.getMonthValue() + "월", inc, exp, inc - exp, 0));
@@ -842,6 +1156,39 @@ public class LedgerService {
         };
     }
 
+    private boolean isEligibleOriginalTypeAndAmount(
+        String targetStatus,
+        String targetType,
+        long targetAmount,
+        String originalType,
+        long originalAmount
+    ) {
+        if (targetType != null && targetType.equals(originalType)) {
+            return true;
+        }
+        // Cross-type link is allowed only for full CANCELED/refund transactions with exact matching amount
+        return "CANCELED".equals(targetStatus) && targetAmount == originalAmount;
+    }
+
+    private Set<UUID> loadSupersededTxIds(UUID userId) {
+        List<UUID> ids = jdbc.query(
+            """
+            SELECT DISTINCT original_tx_id
+            FROM transactions
+            WHERE user_id = :uid
+              AND deleted_at IS NULL
+              AND original_tx_id IS NOT NULL
+            """,
+            Map.of("uid", dbValues.idParam(userId)),
+            (rs, i) -> DbValues.getUuid(rs, "original_tx_id")
+        );
+        Set<UUID> out = new HashSet<>();
+        for (UUID id : ids) {
+            if (id != null) out.add(id);
+        }
+        return out;
+    }
+
     private Set<UUID> supersededTxIds(List<TransactionDto> txs) {
         return txs.stream()
             .map(TransactionDto::originalTxId)
@@ -878,8 +1225,26 @@ public class LedgerService {
             DbValues.getUuid(rs, "original_tx_id"),
             DbValues.nonNullStr(rs.getString("category_source")).isEmpty() ? "USER" : rs.getString("category_source"),
             rs.getInt("category_confidence"),
+            DbValues.nonNullStr(rs.getString("payment_method")).isEmpty() ? "CASH" : rs.getString("payment_method"),
+            resolvePaymentMethodSnapshot(rs.getString("payment_method"), rs.getString("payment_method_name")),
+            DbValues.getInstant(rs, "deleted_at"),
             DbValues.getInstant(rs, "created_at"),
             DbValues.getInstant(rs, "updated_at")
         );
+    }
+
+    private String resolvePaymentMethodSnapshot(String code, String snapshotName) {
+        if (snapshotName != null && !snapshotName.isBlank()) {
+            return snapshotName;
+        }
+        String normalized = code == null ? "CASH" : code.trim().toUpperCase();
+        return switch (normalized) {
+            case "CASH" -> "현금";
+            case "TRANSFER" -> "계좌이체";
+            case "DEBIT_CARD" -> "체크카드";
+            case "CREDIT_CARD" -> "신용카드";
+            case "OTHER" -> "기타";
+            default -> "현금";
+        };
     }
 }

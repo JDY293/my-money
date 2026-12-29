@@ -32,6 +32,26 @@ public class NotificationIngestService {
     private static final long PAIRING_CODE_TTL_SECONDS = 600L; // 10 minutes
     private static final Set<String> VALID_TX_TYPES = Set.of("INCOME", "EXPENSE");
     private static final Set<String> VALID_TX_STATUSES = Set.of("NORMAL", "CANCELED", "CORRECTED");
+    private static final String DEFAULT_PAYMENT_METHOD = "CASH";
+    private static final String CUSTOM_PAYMENT_METHOD_PREFIX = "CUSTOM:";
+    private static final int MAX_PAYMENT_METHOD_NAME_LENGTH = 40;
+    private static final Map<String, String> BUILT_IN_PAYMENT_METHOD_LABELS = Map.of(
+        "CASH", "현금",
+        "TRANSFER", "계좌이체",
+        "DEBIT_CARD", "체크카드",
+        "CREDIT_CARD", "신용카드",
+        "OTHER", "기타"
+    );
+    private static final Set<String> VALID_PAYMENT_METHODS = BUILT_IN_PAYMENT_METHOD_LABELS.keySet();
+    private static final Set<String> RESERVED_PAYMENT_METHOD_NAMES = Set.of(
+        "현금", "계좌이체", "체크카드", "신용카드", "기타",
+        "cash", "transfer", "debit_card", "credit_card", "other"
+    );
+    private static final List<Map.Entry<String, String>> PAYMENT_METHOD_BANKS = List.of(
+        Map.entry("KAKAOBANK", "카카오뱅크"),
+        Map.entry("IBK", "IBK기업은행"),
+        Map.entry("WOORI", "우리은행")
+    );
 
     private final NamedParameterJdbcTemplate jdbc;
     private final DbValues dbValues;
@@ -171,11 +191,412 @@ public class NotificationIngestService {
             .max(Instant::compareTo)
             .orElse(null);
         Long txCount = jdbc.queryForObject(
-            "SELECT COUNT(*) FROM transactions WHERE user_id = :uid AND source_type = 'ANDROID_NOTIFICATION'",
+            "SELECT COUNT(*) FROM transactions WHERE user_id = :uid AND source_type = 'ANDROID_NOTIFICATION' AND deleted_at IS NULL",
             Map.of("uid", dbValues.idParam(userId)),
             Long.class
         );
         return new IngestStatusDto(true, activeCount, txCount == null ? 0L : txCount, lastSeen);
+    }
+
+    public List<CustomPaymentMethodDto> listCustomPaymentMethods(UUID userId) {
+        return jdbc.query(
+            """
+            SELECT id, code, name, created_at, updated_at
+            FROM custom_payment_methods
+            WHERE user_id = :uid
+            ORDER BY created_at ASC, name ASC
+            """,
+            Map.of("uid", dbValues.idParam(userId)),
+            (rs, i) -> new CustomPaymentMethodDto(
+                DbValues.getUuid(rs, "id"),
+                rs.getString("code"),
+                rs.getString("name"),
+                DbValues.getInstant(rs, "created_at"),
+                DbValues.getInstant(rs, "updated_at")
+            )
+        );
+    }
+
+    @Transactional
+    public CustomPaymentMethodDto createCustomPaymentMethod(UUID userId, String rawName) {
+        String name = validateCustomPaymentMethodName(rawName);
+        String normalized = normalizePaymentMethodName(name);
+        checkCustomPaymentMethodDuplicate(userId, normalized, null);
+
+        UUID id = UUID.randomUUID();
+        String code = CUSTOM_PAYMENT_METHOD_PREFIX + id;
+        Instant now = Instant.now();
+        try {
+            jdbc.update(
+                """
+                INSERT INTO custom_payment_methods (id, user_id, code, name, normalized_name, created_at, updated_at)
+                VALUES (:id, :uid, :code, :name, :norm, :now, :now)
+                """,
+                new MapSqlParameterSource()
+                    .addValue("id", dbValues.idParam(id))
+                    .addValue("uid", dbValues.idParam(userId))
+                    .addValue("code", code)
+                    .addValue("name", name)
+                    .addValue("norm", normalized)
+                    .addValue("now", Timestamp.from(now))
+            );
+        } catch (DuplicateKeyException ex) {
+            throw new ApiException(HttpStatus.CONFLICT, "DUPLICATE_PAYMENT_METHOD", "이미 등록된 결제수단 이름입니다.");
+        }
+        return new CustomPaymentMethodDto(id, code, name, now, now);
+    }
+
+    @Transactional
+    public CustomPaymentMethodDto updateCustomPaymentMethod(UUID userId, UUID id, String rawName) {
+        List<Map<String, Object>> existingRows = jdbc.queryForList(
+            """
+            SELECT id, code, name, created_at
+            FROM custom_payment_methods
+            WHERE id = :id AND user_id = :uid
+            """,
+            Map.of("id", dbValues.idParam(id), "uid", dbValues.idParam(userId))
+        );
+        if (existingRows.isEmpty()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "CUSTOM_PAYMENT_METHOD_NOT_FOUND", "결제수단을 찾을 수 없습니다.");
+        }
+        Map<String, Object> existing = existingRows.get(0);
+        String code = String.valueOf(existing.get("code"));
+        Instant createdAt = DbValues.toInstant(existing.get("created_at"));
+
+        String name = validateCustomPaymentMethodName(rawName);
+        String normalized = normalizePaymentMethodName(name);
+        checkCustomPaymentMethodDuplicate(userId, normalized, id);
+
+        Instant now = Instant.now();
+        try {
+            // Rename updates only the master definition; historical transactions retain their snapshot name.
+            jdbc.update(
+                """
+                UPDATE custom_payment_methods
+                SET name = :name, normalized_name = :norm, updated_at = :now
+                WHERE id = :id AND user_id = :uid
+                """,
+                new MapSqlParameterSource()
+                    .addValue("name", name)
+                    .addValue("norm", normalized)
+                    .addValue("now", Timestamp.from(now))
+                    .addValue("id", dbValues.idParam(id))
+                    .addValue("uid", dbValues.idParam(userId))
+            );
+        } catch (DuplicateKeyException ex) {
+            throw new ApiException(HttpStatus.CONFLICT, "DUPLICATE_PAYMENT_METHOD", "이미 등록된 결제수단 이름입니다.");
+        }
+        return new CustomPaymentMethodDto(id, code, name, createdAt, now);
+    }
+
+    @Transactional
+    public void deleteCustomPaymentMethod(UUID userId, UUID id) {
+        List<String> codeRows = jdbc.queryForList(
+            "SELECT code FROM custom_payment_methods WHERE id = :id AND user_id = :uid",
+            Map.of("id", dbValues.idParam(id), "uid", dbValues.idParam(userId)),
+            String.class
+        );
+        if (codeRows.isEmpty()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "CUSTOM_PAYMENT_METHOD_NOT_FOUND", "삭제할 결제수단을 찾을 수 없습니다.");
+        }
+        String code = codeRows.get(0);
+        Instant now = Instant.now();
+
+        // Reset any bank default pointing to the deleted custom payment method back to CASH.
+        // Historical transactions keep their stored payment_method & payment_method_name snapshot.
+        jdbc.update(
+            """
+            UPDATE bank_payment_methods
+            SET payment_method = 'CASH', updated_at = :now
+            WHERE user_id = :uid AND payment_method = :code
+            """,
+            new MapSqlParameterSource()
+                .addValue("now", Timestamp.from(now))
+                .addValue("uid", dbValues.idParam(userId))
+                .addValue("code", code)
+        );
+        jdbc.update(
+            "DELETE FROM custom_payment_methods WHERE id = :id AND user_id = :uid",
+            Map.of("id", dbValues.idParam(id), "uid", dbValues.idParam(userId))
+        );
+    }
+
+    private String validateCustomPaymentMethodName(String rawName) {
+        String trimmed = rawName == null ? "" : rawName.trim();
+        if (trimmed.isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_PAYMENT_METHOD_NAME", "결제수단 이름을 입력해 주세요.");
+        }
+        if (trimmed.length() > MAX_PAYMENT_METHOD_NAME_LENGTH) {
+            throw new ApiException(
+                HttpStatus.BAD_REQUEST,
+                "PAYMENT_METHOD_NAME_TOO_LONG",
+                "결제수단 이름은 최대 " + MAX_PAYMENT_METHOD_NAME_LENGTH + "자까지 입력할 수 있습니다."
+            );
+        }
+        if (RESERVED_PAYMENT_METHOD_NAMES.contains(normalizePaymentMethodName(trimmed))) {
+            throw new ApiException(
+                HttpStatus.CONFLICT,
+                "DUPLICATE_PAYMENT_METHOD",
+                "기본 제공 결제수단과 동일한 이름은 등록할 수 없습니다."
+            );
+        }
+        return trimmed;
+    }
+
+    private String normalizePaymentMethodName(String name) {
+        return name.trim().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private void checkCustomPaymentMethodDuplicate(UUID userId, String normalizedName, UUID excludeId) {
+        String sql = excludeId == null
+            ? "SELECT COUNT(*) FROM custom_payment_methods WHERE user_id = :uid AND normalized_name = :norm"
+            : "SELECT COUNT(*) FROM custom_payment_methods WHERE user_id = :uid AND normalized_name = :norm AND id <> :excludeId";
+        MapSqlParameterSource params = new MapSqlParameterSource()
+            .addValue("uid", dbValues.idParam(userId))
+            .addValue("norm", normalizedName);
+        if (excludeId != null) {
+            params.addValue("excludeId", dbValues.idParam(excludeId));
+        }
+        Long count = jdbc.queryForObject(sql, params, Long.class);
+        if (count != null && count > 0) {
+            throw new ApiException(HttpStatus.CONFLICT, "DUPLICATE_PAYMENT_METHOD", "이미 등록된 결제수단 이름입니다.");
+        }
+    }
+
+    public List<BankPaymentMethodDto> listBankPaymentMethods(UUID userId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+            """
+            SELECT bank_code, payment_method, updated_at
+            FROM bank_payment_methods
+            WHERE user_id = :uid
+            """,
+            Map.of("uid", dbValues.idParam(userId))
+        );
+        Map<String, Map<String, Object>> byBank = new java.util.HashMap<>();
+        for (Map<String, Object> row : rows) {
+            String code = (String) row.get("bank_code");
+            if (code != null) {
+                byBank.put(code.toUpperCase(), row);
+            }
+        }
+        Map<String, String> customNameByCode = new java.util.HashMap<>();
+        for (CustomPaymentMethodDto custom : listCustomPaymentMethods(userId)) {
+            customNameByCode.put(custom.code(), custom.name());
+        }
+        return PAYMENT_METHOD_BANKS.stream()
+            .map(entry -> {
+                String code = entry.getKey();
+                Map<String, Object> row = byBank.get(code);
+                String method = row == null ? DEFAULT_PAYMENT_METHOD : String.valueOf(row.get("payment_method"));
+                String methodName = resolvePaymentMethodDisplayName(method, customNameByCode);
+                if (methodName == null) {
+                    method = DEFAULT_PAYMENT_METHOD;
+                    methodName = BUILT_IN_PAYMENT_METHOD_LABELS.get(DEFAULT_PAYMENT_METHOD);
+                }
+                Instant updatedAt = row == null ? null : DbValues.toInstant(row.get("updated_at"));
+                return new BankPaymentMethodDto(code, entry.getValue(), method, methodName, updatedAt);
+            })
+            .toList();
+    }
+
+    @Transactional
+    public BankPaymentMethodDto updateBankPaymentMethod(UUID userId, String rawBankCode, String rawPaymentMethod) {
+        String bankCode = rawBankCode == null ? "" : rawBankCode.trim().toUpperCase();
+        String bankName = PAYMENT_METHOD_BANKS.stream()
+            .filter(entry -> entry.getKey().equals(bankCode))
+            .map(Map.Entry::getValue)
+            .findFirst()
+            .orElseThrow(() -> new ApiException(
+                HttpStatus.BAD_REQUEST,
+                "UNSUPPORTED_PAYMENT_METHOD_BANK",
+                "결제수단 설정은 카카오뱅크, IBK기업은행, 우리은행만 지원합니다."
+            ));
+        String trimmedMethod = rawPaymentMethod == null ? "" : rawPaymentMethod.trim();
+        String paymentMethod;
+        String paymentMethodName;
+        if (VALID_PAYMENT_METHODS.contains(trimmedMethod.toUpperCase())) {
+            paymentMethod = trimmedMethod.toUpperCase();
+            paymentMethodName = BUILT_IN_PAYMENT_METHOD_LABELS.get(paymentMethod);
+        } else if (trimmedMethod.startsWith(CUSTOM_PAYMENT_METHOD_PREFIX)) {
+            List<String> names = jdbc.queryForList(
+                "SELECT name FROM custom_payment_methods WHERE user_id = :uid AND code = :code",
+                Map.of("uid", dbValues.idParam(userId), "code", trimmedMethod),
+                String.class
+            );
+            if (names.isEmpty()) {
+                throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_PAYMENT_METHOD",
+                    "존재하지 않거나 삭제된 사용자 지정 결제수단입니다."
+                );
+            }
+            paymentMethod = trimmedMethod;
+            paymentMethodName = names.get(0);
+        } else {
+            throw new ApiException(
+                HttpStatus.BAD_REQUEST,
+                "INVALID_PAYMENT_METHOD",
+                "유효하지 않은 결제수단입니다."
+            );
+        }
+
+        Instant now = Instant.now();
+        int updated = jdbc.update(
+            """
+            UPDATE bank_payment_methods
+            SET payment_method = :method, updated_at = :now
+            WHERE user_id = :uid AND bank_code = :bankCode
+            """,
+            new MapSqlParameterSource()
+                .addValue("method", paymentMethod)
+                .addValue("now", Timestamp.from(now))
+                .addValue("uid", dbValues.idParam(userId))
+                .addValue("bankCode", bankCode)
+        );
+        if (updated == 0) {
+            try {
+                jdbc.update(
+                    """
+                    INSERT INTO bank_payment_methods (id, user_id, bank_code, payment_method, created_at, updated_at)
+                    VALUES (:id, :uid, :bankCode, :method, :now, :now)
+                    """,
+                    new MapSqlParameterSource()
+                        .addValue("id", dbValues.idParam(UUID.randomUUID()))
+                        .addValue("uid", dbValues.idParam(userId))
+                        .addValue("bankCode", bankCode)
+                        .addValue("method", paymentMethod)
+                        .addValue("now", Timestamp.from(now))
+                );
+            } catch (DuplicateKeyException ex) {
+                jdbc.update(
+                    """
+                    UPDATE bank_payment_methods
+                    SET payment_method = :method, updated_at = :now
+                    WHERE user_id = :uid AND bank_code = :bankCode
+                    """,
+                    new MapSqlParameterSource()
+                        .addValue("method", paymentMethod)
+                        .addValue("now", Timestamp.from(now))
+                        .addValue("uid", dbValues.idParam(userId))
+                        .addValue("bankCode", bankCode)
+                );
+            }
+        }
+        return new BankPaymentMethodDto(bankCode, bankName, paymentMethod, paymentMethodName, now);
+    }
+
+    private record ResolvedPaymentMethod(String code, String name) {}
+
+    private String resolvePaymentMethodDisplayName(String code, Map<String, String> customNameByCode) {
+        if (code == null || code.isBlank()) {
+            return BUILT_IN_PAYMENT_METHOD_LABELS.get(DEFAULT_PAYMENT_METHOD);
+        }
+        String upper = code.toUpperCase();
+        if (BUILT_IN_PAYMENT_METHOD_LABELS.containsKey(upper)) {
+            return BUILT_IN_PAYMENT_METHOD_LABELS.get(upper);
+        }
+        return customNameByCode.get(code);
+    }
+
+    private ResolvedPaymentMethod resolveBankPaymentMethod(UUID userId, String bankCode) {
+        List<String> rows = jdbc.queryForList(
+            """
+            SELECT payment_method
+            FROM bank_payment_methods
+            WHERE user_id = :uid AND bank_code = :bankCode
+            """,
+            Map.of("uid", dbValues.idParam(userId), "bankCode", bankCode),
+            String.class
+        );
+        if (rows.isEmpty() || rows.get(0) == null || rows.get(0).isBlank()) {
+            return new ResolvedPaymentMethod(DEFAULT_PAYMENT_METHOD, BUILT_IN_PAYMENT_METHOD_LABELS.get(DEFAULT_PAYMENT_METHOD));
+        }
+        String value = rows.get(0).trim();
+        String upper = value.toUpperCase();
+        if (VALID_PAYMENT_METHODS.contains(upper)) {
+            return new ResolvedPaymentMethod(upper, BUILT_IN_PAYMENT_METHOD_LABELS.get(upper));
+        }
+        if (value.startsWith(CUSTOM_PAYMENT_METHOD_PREFIX)) {
+            List<String> names = jdbc.queryForList(
+                "SELECT name FROM custom_payment_methods WHERE user_id = :uid AND code = :code",
+                Map.of("uid", dbValues.idParam(userId), "code", value),
+                String.class
+            );
+            if (!names.isEmpty()) {
+                return new ResolvedPaymentMethod(value, names.get(0));
+            }
+        }
+        return new ResolvedPaymentMethod(DEFAULT_PAYMENT_METHOD, BUILT_IN_PAYMENT_METHOD_LABELS.get(DEFAULT_PAYMENT_METHOD));
+    }
+
+    public List<BankAccountLinkStatusDto> listBankAccountLinks(UUID userId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+            """
+            SELECT id, name, bank_code, masked_account_number, is_active
+            FROM accounts
+            WHERE user_id = :uid AND bank_code IS NOT NULL
+            ORDER BY created_at ASC
+            """,
+            Map.of("uid", dbValues.idParam(userId))
+        );
+        Map<String, List<LinkedAccountSummaryDto>> byBank = new java.util.HashMap<>();
+        for (Map<String, Object> row : rows) {
+            String code = row.get("bank_code") == null ? null : String.valueOf(row.get("bank_code")).trim().toUpperCase();
+            if (code == null || code.isEmpty()) continue;
+            String masked = row.get("masked_account_number") == null ? null : String.valueOf(row.get("masked_account_number"));
+            boolean active = row.get("is_active") instanceof Boolean b
+                ? b
+                : (row.get("is_active") instanceof Number n && n.intValue() != 0);
+            String normalized = AccountNumberMatcher.normalize(masked);
+            boolean matchReady = active && normalized != null && AccountNumberMatcher.countDigits(normalized) >= 4;
+            byBank.computeIfAbsent(code, k -> new java.util.ArrayList<>())
+                .add(new LinkedAccountSummaryDto(
+                    DbValues.toUuid(row.get("id")),
+                    String.valueOf(row.get("name")),
+                    masked,
+                    active,
+                    matchReady
+                ));
+        }
+        return PAYMENT_METHOD_BANKS.stream()
+            .map(entry -> {
+                List<LinkedAccountSummaryDto> list = byBank.getOrDefault(entry.getKey(), List.of());
+                int matchReadyCount = (int) list.stream().filter(LinkedAccountSummaryDto::matchReady).count();
+                return new BankAccountLinkStatusDto(
+                    entry.getKey(),
+                    entry.getValue(),
+                    list.size(),
+                    matchReadyCount,
+                    list
+                );
+            })
+            .toList();
+    }
+
+    private UUID resolveMatchedAccountId(UUID userId, String bankCode, String maskedAccountHint) {
+        if (maskedAccountHint == null || maskedAccountHint.isBlank()) {
+            return null;
+        }
+        List<AccountNumberMatcher.CandidateAccount> candidates = jdbc.query(
+            """
+            SELECT id, bank_code, masked_account_number, is_active
+            FROM accounts
+            WHERE user_id = :uid AND bank_code = :bankCode
+            """,
+            Map.of("uid", dbValues.idParam(userId), "bankCode", bankCode),
+            (rs, i) -> new AccountNumberMatcher.CandidateAccount(
+                DbValues.getUuid(rs, "id"),
+                rs.getString("bank_code"),
+                rs.getString("masked_account_number"),
+                DbValues.getBool(rs, "is_active")
+            )
+        );
+        AccountNumberMatcher.MatchResult result = AccountNumberMatcher.findUniqueMatch(
+            candidates, bankCode, maskedAccountHint
+        );
+        return result.status() == AccountNumberMatcher.MatchStatus.MATCHED
+            ? result.matchedAccountId()
+            : null;
     }
 
     @Transactional
@@ -236,7 +657,9 @@ public class NotificationIngestService {
         String memo = req.memo() == null ? "" : req.memo().trim();
         TransactionCategorizer.Classification cls = categorizer.classify(txType, counterparty, memo);
         UUID categoryId = resolveCategoryId(userId, txType, cls.categoryName());
-        UUID accountId = resolveDefaultAccountId(userId);
+        UUID accountId = resolveMatchedAccountId(userId, bankCode, req.maskedAccountNumber());
+        String defaultPaymentMethod = DEFAULT_PAYMENT_METHOD;
+        String defaultPaymentMethodName = BUILT_IN_PAYMENT_METHOD_LABELS.get(DEFAULT_PAYMENT_METHOD);
         UUID txId = UUID.randomUUID();
         String title = counterparty.isEmpty() ? bankCode + " 알림 거래" : counterparty;
 
@@ -246,11 +669,13 @@ public class NotificationIngestService {
                 INSERT INTO transactions (
                     id, user_id, tx_type, amount, tx_date, category_id, account_id,
                     title, memo, source_type, external_tx_id,
-                    tx_status, category_source, category_confidence, counterparty_name
+                    tx_status, category_source, category_confidence, counterparty_name,
+                    payment_method, payment_method_name
                 ) VALUES (
                     :id, :uid, :txType, :amount, :txDate, :catId, :accId,
                     :title, :memo, 'ANDROID_NOTIFICATION', :extId,
-                    :txStatus, 'AUTO', :confidence, :counterparty
+                    :txStatus, 'AUTO', :confidence, :counterparty,
+                    :paymentMethod, :paymentMethodName
                 )
                 """,
                 new MapSqlParameterSource()
@@ -267,6 +692,8 @@ public class NotificationIngestService {
                     .addValue("txStatus", txStatus)
                     .addValue("confidence", cls.confidence())
                     .addValue("counterparty", counterparty.isEmpty() ? null : counterparty)
+                    .addValue("paymentMethod", defaultPaymentMethod)
+                    .addValue("paymentMethodName", defaultPaymentMethodName)
             );
         } catch (DuplicateKeyException ex) {
             // Only treat as idempotent duplicate if the exact ANDROID_NOTIFICATION eventId already exists.

@@ -50,7 +50,8 @@ public final class NotificationIngestDtos {
         @NotNull LocalDate occurredDate,
         @Size(max = 200) String counterparty,
         @Size(max = 500) String memo,
-        @Size(max = 16) String txStatus
+        @Size(max = 16) String txStatus,
+        @Size(max = 64) String maskedAccountNumber
     ) {
         public IngestTransactionRequest(
             String eventId,
@@ -61,7 +62,20 @@ public final class NotificationIngestDtos {
             String counterparty,
             String memo
         ) {
-            this(eventId, bankCode, txType, amount, occurredDate, counterparty, memo, null);
+            this(eventId, bankCode, txType, amount, occurredDate, counterparty, memo, null, null);
+        }
+
+        public IngestTransactionRequest(
+            String eventId,
+            String bankCode,
+            String txType,
+            long amount,
+            LocalDate occurredDate,
+            String counterparty,
+            String memo,
+            String txStatus
+        ) {
+            this(eventId, bankCode, txType, amount, occurredDate, counterparty, memo, txStatus, null);
         }
     }
 
@@ -78,5 +92,45 @@ public final class NotificationIngestDtos {
         int activeDeviceCount,
         long ingestedTransactionCount,
         Instant lastDeviceSeenAt
+    ) {}
+
+    public record BankPaymentMethodDto(
+        String bankCode,
+        String bankName,
+        String paymentMethod,
+        String paymentMethodName,
+        Instant updatedAt
+    ) {}
+
+    public record BankPaymentMethodUpdateRequest(
+        @NotBlank @Size(max = 64) String paymentMethod
+    ) {}
+
+    public record CustomPaymentMethodDto(
+        UUID id,
+        String code,
+        String name,
+        Instant createdAt,
+        Instant updatedAt
+    ) {}
+
+    public record CustomPaymentMethodSaveRequest(
+        @NotBlank @Size(max = 40) String name
+    ) {}
+
+    public record LinkedAccountSummaryDto(
+        UUID id,
+        String name,
+        String maskedAccountNumber,
+        boolean isActive,
+        boolean matchReady
+    ) {}
+
+    public record BankAccountLinkStatusDto(
+        String bankCode,
+        String bankName,
+        int accountCount,
+        int matchReadyAccountCount,
+        java.util.List<LinkedAccountSummaryDto> accounts
     ) {}
 }

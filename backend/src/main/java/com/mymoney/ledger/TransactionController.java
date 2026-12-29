@@ -66,6 +66,47 @@ public class TransactionController {
         return ResponseEntity.noContent().build();
     }
 
+    @GetMapping("/trash")
+    public List<TransactionDto> listTrash(@AuthenticationPrincipal AuthenticatedUser user) {
+        return ledger.listTrashedTransactions(user.id());
+    }
+
+    @PostMapping("/{id}/restore")
+    public TransactionDto restore(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable UUID id) {
+        return ledger.restoreTransaction(user.id(), id);
+    }
+
+    @DeleteMapping("/{id}/permanent")
+    public ResponseEntity<Void> permanentDelete(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable UUID id) {
+        ledger.permanentlyDeleteTransaction(user.id(), id);
+        return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/{id}/original-candidates")
+    public List<TransactionDto> listOriginalCandidates(
+        @AuthenticationPrincipal AuthenticatedUser user,
+        @PathVariable UUID id
+    ) {
+        return ledger.listOriginalCandidates(user.id(), id);
+    }
+
+    @PutMapping("/{id}/original-link")
+    public TransactionDto linkOriginal(
+        @AuthenticationPrincipal AuthenticatedUser user,
+        @PathVariable UUID id,
+        @Valid @RequestBody OriginalLinkRequest req
+    ) {
+        return ledger.linkOriginalTransaction(user.id(), id, req.originalTxId());
+    }
+
+    @DeleteMapping("/{id}/original-link")
+    public TransactionDto unlinkOriginal(
+        @AuthenticationPrincipal AuthenticatedUser user,
+        @PathVariable UUID id
+    ) {
+        return ledger.unlinkOriginalTransaction(user.id(), id);
+    }
+
     @PostMapping("/import/commit")
     public ImportCommitResultDto commitImport(
         @AuthenticationPrincipal AuthenticatedUser user,

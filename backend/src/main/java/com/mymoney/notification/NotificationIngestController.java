@@ -49,6 +49,59 @@ public class NotificationIngestController {
         return ResponseEntity.noContent().build();
     }
 
+    @GetMapping("/account-links")
+    public List<BankAccountLinkStatusDto> accountLinks(@AuthenticationPrincipal AuthenticatedUser user) {
+        return service.listBankAccountLinks(user.id());
+    }
+
+    /** @deprecated 계좌 관리 통합 개편으로 신규 UI에서는 /account-links 를 사용합니다. */
+    @Deprecated
+    @GetMapping("/payment-methods")
+    public List<BankPaymentMethodDto> paymentMethods(@AuthenticationPrincipal AuthenticatedUser user) {
+        return service.listBankPaymentMethods(user.id());
+    }
+
+    @PutMapping("/payment-methods/{bankCode}")
+    public BankPaymentMethodDto updatePaymentMethod(
+        @AuthenticationPrincipal AuthenticatedUser user,
+        @PathVariable String bankCode,
+        @Valid @RequestBody BankPaymentMethodUpdateRequest req
+    ) {
+        return service.updateBankPaymentMethod(user.id(), bankCode, req.paymentMethod());
+    }
+
+    @GetMapping("/custom-payment-methods")
+    public List<CustomPaymentMethodDto> customPaymentMethods(@AuthenticationPrincipal AuthenticatedUser user) {
+        return service.listCustomPaymentMethods(user.id());
+    }
+
+    @PostMapping("/custom-payment-methods")
+    public ResponseEntity<CustomPaymentMethodDto> createCustomPaymentMethod(
+        @AuthenticationPrincipal AuthenticatedUser user,
+        @Valid @RequestBody CustomPaymentMethodSaveRequest req
+    ) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+            .body(service.createCustomPaymentMethod(user.id(), req.name()));
+    }
+
+    @PutMapping("/custom-payment-methods/{id}")
+    public CustomPaymentMethodDto updateCustomPaymentMethod(
+        @AuthenticationPrincipal AuthenticatedUser user,
+        @PathVariable java.util.UUID id,
+        @Valid @RequestBody CustomPaymentMethodSaveRequest req
+    ) {
+        return service.updateCustomPaymentMethod(user.id(), id, req.name());
+    }
+
+    @DeleteMapping("/custom-payment-methods/{id}")
+    public ResponseEntity<Void> deleteCustomPaymentMethod(
+        @AuthenticationPrincipal AuthenticatedUser user,
+        @PathVariable java.util.UUID id
+    ) {
+        service.deleteCustomPaymentMethod(user.id(), id);
+        return ResponseEntity.noContent().build();
+    }
+
     /** 기기 전용 X-Device-Token 인증으로 금융 알림 거래 이벤트를 수신한다. */
     @PostMapping("/transactions")
     public ResponseEntity<IngestTransactionResponse> ingest(

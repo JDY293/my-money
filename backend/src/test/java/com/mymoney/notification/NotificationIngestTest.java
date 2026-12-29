@@ -38,6 +38,7 @@ class NotificationIngestTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired AuthService authService;
     @Autowired NotificationIngestService service;
+    @Autowired com.mymoney.ledger.LedgerService ledgerService;
 
     @BeforeEach
     void initSchema() {
@@ -67,9 +68,20 @@ class NotificationIngestTest {
                 is_default BOOLEAN NOT NULL DEFAULT FALSE,
                 created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
             );
+            CREATE TABLE bank_connections (
+                id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                provider_code VARCHAR(64) NOT NULL, bank_code VARCHAR(32) NOT NULL, bank_name VARCHAR(64) NOT NULL,
+                status VARCHAR(32) NOT NULL, encrypted_credential_ref VARCHAR(500),
+                auto_sync_enabled BOOLEAN NOT NULL DEFAULT FALSE, last_synced_at TIMESTAMP WITH TIME ZONE,
+                last_sync_status VARCHAR(32), last_inserted_count INT NOT NULL DEFAULT 0,
+                last_skipped_dup_count INT NOT NULL DEFAULT 0, failure_reason VARCHAR(500),
+                is_mock BOOLEAN NOT NULL DEFAULT FALSE,
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+            );
             CREATE TABLE accounts (
                 id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                bank_connection_id UUID, external_account_id VARCHAR(128),
+                bank_connection_id UUID, external_account_id VARCHAR(128), bank_code VARCHAR(32),
                 name VARCHAR(100) NOT NULL, account_type VARCHAR(50) NOT NULL,
                 initial_balance BIGINT NOT NULL DEFAULT 0, masked_account_number VARCHAR(64),
                 is_active BOOLEAN NOT NULL DEFAULT TRUE, is_hidden BOOLEAN NOT NULL DEFAULT FALSE,
@@ -87,11 +99,39 @@ class NotificationIngestTest {
                 tx_status VARCHAR(16) NOT NULL DEFAULT 'NORMAL', original_tx_id UUID,
                 category_source VARCHAR(16) NOT NULL DEFAULT 'USER', category_confidence INT NOT NULL DEFAULT 100,
                 counterparty_name VARCHAR(200), balance_after BIGINT,
+                payment_method VARCHAR(64) NOT NULL DEFAULT 'CASH',
+                payment_method_name VARCHAR(40),
+                deleted_at TIMESTAMP WITH TIME ZONE,
                 created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
             );
             CREATE UNIQUE INDEX uk_transactions_external_id
                 ON transactions(user_id, source_type, external_tx_id);
+            CREATE TABLE custom_payment_methods (
+                id UUID PRIMARY KEY,
+                user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                code VARCHAR(64) NOT NULL,
+                name VARCHAR(40) NOT NULL,
+                normalized_name VARCHAR(40) NOT NULL,
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                CONSTRAINT uk_custom_pm_user_code UNIQUE (user_id, code),
+                CONSTRAINT uk_custom_pm_user_name UNIQUE (user_id, normalized_name),
+                CONSTRAINT chk_custom_pm_code_prefix CHECK (code LIKE 'CUSTOM:%')
+            );
+            CREATE TABLE bank_payment_methods (
+                id UUID PRIMARY KEY,
+                user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                bank_code VARCHAR(32) NOT NULL CHECK (bank_code IN ('KAKAOBANK', 'IBK', 'WOORI')),
+                payment_method VARCHAR(64) NOT NULL DEFAULT 'CASH'
+                    CHECK (
+                        payment_method IN ('CASH', 'TRANSFER', 'DEBIT_CARD', 'CREDIT_CARD', 'OTHER')
+                        OR payment_method LIKE 'CUSTOM:%'
+                    ),
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                CONSTRAINT uk_bank_payment_methods_user_bank UNIQUE (user_id, bank_code)
+            );
             CREATE TABLE notification_pairing_codes (
                 id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 code_hash VARCHAR(128) NOT NULL UNIQUE, status VARCHAR(16) NOT NULL DEFAULT 'PENDING',
@@ -258,5 +298,256 @@ class NotificationIngestTest {
                 UUID.randomUUID(), UUID.randomUUID(), java.sql.Date.valueOf(LocalDate.of(2026, 12, 28))
             )
         );
+    }
+
+    @Test
+    void bankPaymentMethodsDefaultValidateIsolateAndApplyOnlyToNewTransactions() {
+        String sfx = UUID.randomUUID().toString().substring(0, 8);
+        UUID userA = authService.signup(new SignupRequest("PayA", "pay-a-" + sfx + "@local.test", "Pass!123456")).userId();
+        UUID userB = authService.signup(new SignupRequest("PayB", "pay-b-" + sfx + "@local.test", "Pass!123456")).userId();
+
+        var issuedA = service.issuePairingCode(userA);
+        var pairedA = service.pairDevice(new DevicePairRequest(issuedA.pairingCode(), "Galaxy A"));
+        var issuedB = service.issuePairingCode(userB);
+        var pairedB = service.pairDevice(new DevicePairRequest(issuedB.pairingCode(), "Galaxy B"));
+
+        // 1. Default list returns exactly 3 banks (KAKAOBANK, IBK, WOORI; HANA excluded) all CASH
+        var defaultsA = service.listBankPaymentMethods(userA);
+        assertEquals(List.of("KAKAOBANK", "IBK", "WOORI"),
+            defaultsA.stream().map(NotificationIngestDtos.BankPaymentMethodDto::bankCode).toList());
+        assertTrue(defaultsA.stream().allMatch(m -> "CASH".equals(m.paymentMethod())));
+
+        // 2. Reject unsupported bank (including HANA) and invalid payment method
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ApiException.class,
+            () -> service.updateBankPaymentMethod(userA, "HANA", "DEBIT_CARD")).getStatus());
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ApiException.class,
+            () -> service.updateBankPaymentMethod(userA, "UNKNOWN", "CASH")).getStatus());
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ApiException.class,
+            () -> service.updateBankPaymentMethod(userA, "KAKAOBANK", "BITCOIN")).getStatus());
+
+        // 3. Configure different payment methods per bank for User A
+        service.updateBankPaymentMethod(userA, "KAKAOBANK", "DEBIT_CARD");
+        service.updateBankPaymentMethod(userA, "IBK", "TRANSFER");
+        service.updateBankPaymentMethod(userA, "WOORI", "CREDIT_CARD");
+
+        var updatedA = service.listBankPaymentMethods(userA);
+        assertEquals("DEBIT_CARD", updatedA.get(0).paymentMethod());
+        assertEquals("TRANSFER", updatedA.get(1).paymentMethod());
+        assertEquals("CREDIT_CARD", updatedA.get(2).paymentMethod());
+
+        // 4. User B remains isolated at CASH
+        var listB = service.listBankPaymentMethods(userB);
+        assertTrue(listB.stream().allMatch(m -> "CASH".equals(m.paymentMethod())));
+
+        // 5. Both INCOME and EXPENSE apply configured bank payment method
+        var reqKakaoExp = new IngestTransactionRequest(
+            "evt-pm-k-exp-" + sfx, "KAKAOBANK", "EXPENSE", 5000, LocalDate.of(2026, 12, 29), "카페", "", "NORMAL"
+        );
+        var reqKakaoInc = new IngestTransactionRequest(
+            "evt-pm-k-inc-" + sfx, "KAKAOBANK", "INCOME", 10000, LocalDate.of(2026, 12, 29), "홍길동", "", "NORMAL"
+        );
+        var reqIbkInc = new IngestTransactionRequest(
+            "evt-pm-i-inc-" + sfx, "IBK", "INCOME", 20000, LocalDate.of(2026, 12, 29), "급여", "", "NORMAL"
+        );
+        var reqWooriExp = new IngestTransactionRequest(
+            "evt-pm-w-exp-" + sfx, "WOORI", "EXPENSE", 3000, LocalDate.of(2026, 12, 29), "편의점", "", "NORMAL"
+        );
+        var reqB = new IngestTransactionRequest(
+            "evt-pm-b-exp-" + sfx, "KAKAOBANK", "EXPENSE", 1000, LocalDate.of(2026, 12, 29), "테스트", "", "NORMAL"
+        );
+
+        var rKakaoExp = service.ingestTransaction(pairedA.deviceToken(), reqKakaoExp);
+        var rKakaoInc = service.ingestTransaction(pairedA.deviceToken(), reqKakaoInc);
+        var rIbkInc = service.ingestTransaction(pairedA.deviceToken(), reqIbkInc);
+        var rWooriExp = service.ingestTransaction(pairedA.deviceToken(), reqWooriExp);
+        var rB = service.ingestTransaction(pairedB.deviceToken(), reqB);
+
+        assertEquals("CASH", jdbc.queryForObject(
+            "SELECT payment_method FROM transactions WHERE id = ?", String.class, rKakaoExp.transactionId()));
+        assertEquals("CASH", jdbc.queryForObject(
+            "SELECT payment_method FROM transactions WHERE id = ?", String.class, rKakaoInc.transactionId()));
+        assertEquals("CASH", jdbc.queryForObject(
+            "SELECT payment_method FROM transactions WHERE id = ?", String.class, rIbkInc.transactionId()));
+        assertEquals("CASH", jdbc.queryForObject(
+            "SELECT payment_method FROM transactions WHERE id = ?", String.class, rWooriExp.transactionId()));
+        assertEquals("CASH", jdbc.queryForObject(
+            "SELECT payment_method FROM transactions WHERE id = ?", String.class, rB.transactionId()));
+
+        // 6. Changing legacy bank payment method does not mutate existing or new ingest transactions
+        service.updateBankPaymentMethod(userA, "KAKAOBANK", "OTHER");
+        var rKakaoDup = service.ingestTransaction(pairedA.deviceToken(), reqKakaoExp);
+        assertTrue(rKakaoDup.duplicate());
+        assertEquals("CASH", jdbc.queryForObject(
+            "SELECT payment_method FROM transactions WHERE id = ?", String.class, rKakaoExp.transactionId()));
+
+        var rKakaoNew = service.ingestTransaction(pairedA.deviceToken(), new IngestTransactionRequest(
+            "evt-pm-k-new-" + sfx, "KAKAOBANK", "EXPENSE", 7000, LocalDate.of(2026, 12, 29), "식당", "", "NORMAL"
+        ));
+        assertEquals("CASH", jdbc.queryForObject(
+            "SELECT payment_method FROM transactions WHERE id = ?", String.class, rKakaoNew.transactionId()));
+    }
+
+    @Test
+    void customPaymentMethodsLifecycleIsolationSnapshotsAndSafeDelete() {
+        String sfx = UUID.randomUUID().toString().substring(0, 8);
+        UUID userA = authService.signup(new SignupRequest("CustomA", "custom-a-" + sfx + "@local.test", "Pass!123456")).userId();
+        UUID userB = authService.signup(new SignupRequest("CustomB", "custom-b-" + sfx + "@local.test", "Pass!123456")).userId();
+
+        var issuedA = service.issuePairingCode(userA);
+        var pairedA = service.pairDevice(new DevicePairRequest(issuedA.pairingCode(), "Galaxy Custom A"));
+
+        // 1. Input validation: blank, whitespace, >40 chars, reserved built-in name
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ApiException.class,
+            () -> service.createCustomPaymentMethod(userA, "")).getStatus());
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ApiException.class,
+            () -> service.createCustomPaymentMethod(userA, "   ")).getStatus());
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ApiException.class,
+            () -> service.createCustomPaymentMethod(userA, "a".repeat(41))).getStatus());
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ApiException.class,
+            () -> service.createCustomPaymentMethod(userA, "현금")).getStatus());
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ApiException.class,
+            () -> service.createCustomPaymentMethod(userA, "CASH")).getStatus());
+
+        // 2. Create custom payment method & reject case-insensitive duplicate
+        var kakaoPay = service.createCustomPaymentMethod(userA, "KakaoPay");
+        assertTrue(kakaoPay.code().startsWith("CUSTOM:"));
+        assertEquals("KakaoPay", kakaoPay.name());
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ApiException.class,
+            () -> service.createCustomPaymentMethod(userA, "kakaopay")).getStatus());
+
+        // 3. User isolation: User B cannot see, update, delete, or assign User A's custom method
+        assertTrue(service.listCustomPaymentMethods(userB).isEmpty());
+        assertEquals(HttpStatus.NOT_FOUND, assertThrows(ApiException.class,
+            () -> service.updateCustomPaymentMethod(userB, kakaoPay.id(), "Hacked")).getStatus());
+        assertEquals(HttpStatus.NOT_FOUND, assertThrows(ApiException.class,
+            () -> service.deleteCustomPaymentMethod(userB, kakaoPay.id())).getStatus());
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ApiException.class,
+            () -> service.updateBankPaymentMethod(userB, "KAKAOBANK", kakaoPay.code())).getStatus());
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ApiException.class,
+            () -> service.updateBankPaymentMethod(userA, "KAKAOBANK", "CUSTOM:non-existent")).getStatus());
+
+        // 4. Assign custom payment method to KAKAOBANK only; IBK and WOORI remain CASH
+        var updatedBank = service.updateBankPaymentMethod(userA, "KAKAOBANK", kakaoPay.code());
+        assertEquals(kakaoPay.code(), updatedBank.paymentMethod());
+        assertEquals("KakaoPay", updatedBank.paymentMethodName());
+        var banksAfter = service.listBankPaymentMethods(userA);
+        assertEquals(kakaoPay.code(), banksAfter.get(0).paymentMethod());
+        assertEquals("CASH", banksAfter.get(1).paymentMethod());
+        assertEquals("CASH", banksAfter.get(2).paymentMethod());
+
+        // 5. Ingest transaction now ignores legacy custom payment method (defaults to CASH/현금)
+        var tx1 = service.ingestTransaction(pairedA.deviceToken(), new IngestTransactionRequest(
+            "evt-cpm-1-" + sfx, "KAKAOBANK", "EXPENSE", 4200, LocalDate.of(2026, 12, 29), "카페", "", "NORMAL"
+        ));
+        assertEquals("CASH", jdbc.queryForObject(
+            "SELECT payment_method FROM transactions WHERE id = ?", String.class, tx1.transactionId()));
+        assertEquals("현금", jdbc.queryForObject(
+            "SELECT payment_method_name FROM transactions WHERE id = ?", String.class, tx1.transactionId()));
+
+        // 6. Rename updates legacy master without touching transactions
+        var renamed = service.updateCustomPaymentMethod(userA, kakaoPay.id(), "카카오페이");
+        assertEquals(kakaoPay.code(), renamed.code());
+        assertEquals("카카오페이", renamed.name());
+        var tx1AfterRename = ledgerService.getTransaction(userA, tx1.transactionId());
+        assertEquals("현금", tx1AfterRename.paymentMethodName());
+
+        var tx2 = service.ingestTransaction(pairedA.deviceToken(), new IngestTransactionRequest(
+            "evt-cpm-2-" + sfx, "KAKAOBANK", "INCOME", 15000, LocalDate.of(2026, 12, 29), "환급", "", "NORMAL"
+        ));
+        assertEquals("현금", ledgerService.getTransaction(userA, tx2.transactionId()).paymentMethodName());
+
+        // 7. Delete resets bank setting to CASH, blocks re-assignment, preserves historical tx snapshots
+        service.deleteCustomPaymentMethod(userA, kakaoPay.id());
+        assertTrue(service.listCustomPaymentMethods(userA).isEmpty());
+        assertEquals("CASH", service.listBankPaymentMethods(userA).get(0).paymentMethod());
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ApiException.class,
+            () -> service.updateBankPaymentMethod(userA, "KAKAOBANK", kakaoPay.code())).getStatus());
+
+        assertEquals("현금", ledgerService.getTransaction(userA, tx1.transactionId()).paymentMethodName());
+        assertEquals("현금", ledgerService.getTransaction(userA, tx2.transactionId()).paymentMethodName());
+    }
+
+    @Test
+    void accountNumberAutoMatchingDisambiguatesIsolatesAndPreservesUnlinked() {
+        String sfx = UUID.randomUUID().toString().substring(0, 8);
+        UUID userA = authService.signup(new SignupRequest("MatchA", "match-a-" + sfx + "@local.test", "Pass!123456")).userId();
+        UUID userB = authService.signup(new SignupRequest("MatchB", "match-b-" + sfx + "@local.test", "Pass!123456")).userId();
+
+        var issuedA = service.issuePairingCode(userA);
+        var pairedA = service.pairDevice(new DevicePairRequest(issuedA.pairingCode(), "Galaxy Match"));
+
+        // Register accounts in 자산 및 계좌 관리 (including 2 accounts in KAKAOBANK)
+        var kakao1 = ledgerService.createAccount(userA, new com.mymoney.ledger.LedgerDtos.AccountUpsertRequest(
+            "카카오뱅크 주거래", "입출금 통장", 100000, "KAKAOBANK", "3333-01-1234567"
+        ));
+        var kakao2 = ledgerService.createAccount(userA, new com.mymoney.ledger.LedgerDtos.AccountUpsertRequest(
+            "카카오뱅크 세이프박스", "저축·예금", 200000, "KAKAOBANK", "3333-02-9874567"
+        ));
+        var ibk = ledgerService.createAccount(userA, new com.mymoney.ledger.LedgerDtos.AccountUpsertRequest(
+            "IBK 급여통장", "입출금 통장", 50000, "IBK", "070-189512-02-111"
+        ));
+        var woori = ledgerService.createAccount(userA, new com.mymoney.ledger.LedgerDtos.AccountUpsertRequest(
+            "우리 생활비", "입출금 통장", 30000, "WOORI", "1002-255-135999"
+        ));
+        // User B account with same number should NEVER match User A
+        ledgerService.createAccount(userB, new com.mymoney.ledger.LedgerDtos.AccountUpsertRequest(
+            "B 우리통장", "입출금 통장", 10000, "WOORI", "1002-255-135999"
+        ));
+
+        // 1. Account links API lists exactly 3 banks (HANA excluded)
+        var links = service.listBankAccountLinks(userA);
+        assertEquals(List.of("KAKAOBANK", "IBK", "WOORI"),
+            links.stream().map(NotificationIngestDtos.BankAccountLinkStatusDto::bankCode).toList());
+        assertEquals(2, links.get(0).matchReadyAccountCount());
+
+        // 2. KAKAOBANK unique suffix disambiguates kakao1 vs kakao2
+        var rK1 = service.ingestTransaction(pairedA.deviceToken(), new IngestTransactionRequest(
+            "evt-am-k1-" + sfx, "KAKAOBANK", "EXPENSE", 5000, LocalDate.of(2026, 12, 29), "카페", "", "NORMAL", "1234567"
+        ));
+        assertEquals(kakao1.id(), ledgerService.getTransaction(userA, rK1.transactionId()).accountId());
+
+        // 3. Ambiguous suffix ("4567" matches BOTH kakao1 and kakao2) -> saved UNLINKED (not dropped!)
+        var rAmb = service.ingestTransaction(pairedA.deviceToken(), new IngestTransactionRequest(
+            "evt-am-amb-" + sfx, "KAKAOBANK", "EXPENSE", 3000, LocalDate.of(2026, 12, 29), "편의점", "", "NORMAL", "4567"
+        ));
+        assertEquals("INGESTED", rAmb.status());
+        assertNull(ledgerService.getTransaction(userA, rAmb.transactionId()).accountId());
+
+        // 4. IBK masked pattern match (different separators/masking)
+        var rIbk = service.ingestTransaction(pairedA.deviceToken(), new IngestTransactionRequest(
+            "evt-am-ibk-" + sfx, "IBK", "INCOME", 10000, LocalDate.of(2026, 12, 29), "급여", "", "NORMAL", "070-1895**-02-***"
+        ));
+        assertEquals(ibk.id(), ledgerService.getTransaction(userA, rIbk.transactionId()).accountId());
+
+        // 5. WOORI masked pattern match (isolated to User A)
+        var rWoori = service.ingestTransaction(pairedA.deviceToken(), new IngestTransactionRequest(
+            "evt-am-woori-" + sfx, "WOORI", "EXPENSE", 2000, LocalDate.of(2026, 12, 29), "마트", "", "NORMAL", "1002-255-135***"
+        ));
+        assertEquals(woori.id(), ledgerService.getTransaction(userA, rWoori.transactionId()).accountId());
+
+        // 6. Missing account hint -> saved UNLINKED (no arbitrary fallback account!)
+        var rNoHint = service.ingestTransaction(pairedA.deviceToken(), new IngestTransactionRequest(
+            "evt-am-none-" + sfx, "KAKAOBANK", "EXPENSE", 1000, LocalDate.of(2026, 12, 29), "버스", "", "NORMAL", null
+        ));
+        assertNull(ledgerService.getTransaction(userA, rNoHint.transactionId()).accountId());
+
+        // 7. Account balance reflects matched auto-collected transactions
+        assertEquals(95000L, ledgerService.getAccount(userA, kakao1.id()).balance());
+        assertEquals(200000L, ledgerService.getAccount(userA, kakao2.id()).balance());
+        assertEquals(60000L, ledgerService.getAccount(userA, ibk.id()).balance());
+        assertEquals(28000L, ledgerService.getAccount(userA, woori.id()).balance());
+
+        // 8. Duplicate eventId retry remains idempotent
+        var rDup = service.ingestTransaction(pairedA.deviceToken(), new IngestTransactionRequest(
+            "evt-am-woori-" + sfx, "WOORI", "EXPENSE", 2000, LocalDate.of(2026, 12, 29), "마트", "", "NORMAL", "1002-255-135***"
+        ));
+        assertTrue(rDup.duplicate());
+        assertEquals(rWoori.transactionId(), rDup.transactionId());
+
+        // 9. Reject unsupported bank code (HANA) in account registration
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ApiException.class,
+            () -> ledgerService.createAccount(userA, new com.mymoney.ledger.LedgerDtos.AccountUpsertRequest(
+                "하나통장", "입출금 통장", 0, "HANA", "111-2222-3333"
+            ))).getStatus());
     }
 }

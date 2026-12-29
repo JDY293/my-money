@@ -20,6 +20,7 @@ public final class LedgerDtos {
         boolean isActive,
         boolean isHidden,
         UUID bankConnectionId,
+        String bankCode,
         String bankName,
         String maskedAccountNumber,
         Instant lastSyncedAt,
@@ -29,8 +30,14 @@ public final class LedgerDtos {
     public record AccountUpsertRequest(
         @NotBlank String name,
         @NotBlank String accountType,
-        long initialBalance
-    ) {}
+        long initialBalance,
+        String bankCode,
+        String maskedAccountNumber
+    ) {
+        public AccountUpsertRequest(String name, String accountType, long initialBalance) {
+            this(name, accountType, initialBalance, null, null);
+        }
+    }
 
     public record AccountActiveRequest(boolean isActive) {}
 
@@ -75,6 +82,9 @@ public final class LedgerDtos {
         UUID originalTxId,
         String categorySource,
         int categoryConfidence,
+        String paymentMethod,
+        String paymentMethodName,
+        Instant deletedAt,
         Instant createdAt,
         Instant updatedAt
     ) {}
@@ -233,6 +243,10 @@ public final class LedgerDtos {
         List<MonthlyPointDto> assetTrend,
         List<CategoryBreakdownDto> categorySummary,
         BankSummaryDto bankSummary
+    ) {}
+
+    public record OriginalLinkRequest(
+        @NotNull UUID originalTxId
     ) {}
 
     public record StatisticsSummaryDto(
