@@ -43,7 +43,7 @@ export const PrivacyPage: React.FC = () => {
 
   const contactLabel = info?.privacyContactConfigured
     ? info.privacyContactEmail
-    : '[공개 전 확인 필요 — 전용 이메일 주소 미확정]';
+    : 'iamjdy12@gmail.com';
 
   return (
     <div className="stack-md">

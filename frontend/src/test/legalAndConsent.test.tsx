@@ -32,18 +32,27 @@ describe('Legal pages, consent UI, and token hardening', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders /privacy directly without login and shows v1.0 and placeholders', async () => {
+  it('renders /privacy directly without login and shows v1.0, contact email, and unconfirmed items', async () => {
     renderAt('/privacy', <PrivacyPolicyPage />);
     expect(screen.getByText('MY-MONEY 개인정보 처리방침')).toBeInTheDocument();
     expect(screen.getByText('v1.0')).toBeInTheDocument();
     expect(screen.getByText(/정동윤/)).toBeInTheDocument();
-    expect(screen.getAllByText(/공개 전 확인 필요/).length).toBeGreaterThan(0);
+    expect(screen.getByText('iamjdy12@gmail.com')).toBeInTheDocument();
+    expect(screen.getAllByText(/미확정/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/운영 스케줄러 비활성화/).length).toBeGreaterThan(0);
   });
 
-  it('renders /terms directly without login', async () => {
+  it('renders /terms directly without login and reflects non-API collection, liability, and dispute clauses', async () => {
     renderAt('/terms', <TermsPage />);
     expect(screen.getByText('MY-MONEY 서비스 이용약관')).toBeInTheDocument();
     expect(screen.getByText('v1.0')).toBeInTheDocument();
+    expect(screen.getByText(/Open Banking API 기반 계좌 조회 서비스가 아닙니다/)).toBeInTheDocument();
+    expect(screen.getByText(/공식 거래 원장을 대체하지 않습니다/)).toBeInTheDocument();
+    expect(screen.getByText(/재동의 대기 중에도/)).toBeInTheDocument();
+    expect(screen.getByText(/고의 또는 과실에 따른 법적 책임은 유지/)).toBeInTheDocument();
+    expect(screen.getByText(/대한민국 법률을 적용/)).toBeInTheDocument();
+    expect(screen.getByText(/관할 대한민국 법원/)).toBeInTheDocument();
+    expect(screen.queryByText(/미확정/)).not.toBeInTheDocument();
   });
 
   it('removes optional marketing checkbox on SignupPage and links to /terms and /privacy', () => {
