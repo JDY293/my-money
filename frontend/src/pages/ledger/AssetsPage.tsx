@@ -16,6 +16,12 @@ import { services } from '../../services';
 import type { Account } from '../../types/domain';
 import { formatDateTime, formatKRW } from '../../utils/format';
 
+const BANK_CODE_LABELS: Record<string, string> = {
+  KAKAOBANK: '카카오뱅크',
+  IBK: 'IBK기업은행',
+  WOORI: '우리은행',
+};
+
 export const AssetsPage: React.FC = () => {
   const navigate = useNavigate();
   const { dataVersion, bumpDataVersion, showToast } = useApp();
@@ -29,6 +35,9 @@ export const AssetsPage: React.FC = () => {
   const [name, setName] = useState('');
   const [accountType, setAccountType] = useState('입출금 통장');
   const [initialBalance, setInitialBalance] = useState('0');
+  const [bankCode, setBankCode] = useState('');
+  const [maskedAccountNumber, setMaskedAccountNumber] = useState('');
+  const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
@@ -52,6 +61,9 @@ export const AssetsPage: React.FC = () => {
     setName('');
     setAccountType('입출금 통장');
     setInitialBalance('0');
+    setBankCode('');
+    setMaskedAccountNumber('');
+    setFormError('');
     setModalOpen(true);
   };
 
@@ -60,18 +72,24 @@ export const AssetsPage: React.FC = () => {
     setName(acc.name);
     setAccountType(acc.accountType);
     setInitialBalance(String(acc.initialBalance));
+    setBankCode(acc.bankCode ?? '');
+    setMaskedAccountNumber(acc.maskedAccountNumber ?? '');
+    setFormError('');
     setModalOpen(true);
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
+    setFormError('');
     setSaving(true);
     try {
       const payload = {
         name: name.trim(),
         accountType,
         initialBalance: Math.round(Number(initialBalance) || 0),
+        bankCode: bankCode || null,
+        maskedAccountNumber: maskedAccountNumber.trim() || null,
       };
       if (editing) {
         await services.accounts.update(editing.id, payload);
@@ -82,6 +100,8 @@ export const AssetsPage: React.FC = () => {
       }
       setModalOpen(false);
       bumpDataVersion();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : '계좌 저장에 실패했습니다.');
     } finally {
       setSaving(false);
     }
@@ -170,8 +190,15 @@ export const AssetsPage: React.FC = () => {
                   <div className="text-muted" style={{ fontSize: 12, marginTop: 2 }}>
                     {acc.accountType} · 초기 {formatKRW(acc.initialBalance)}
                   </div>
+                  {acc.maskedAccountNumber && (
+                    <div className="text-muted tabular-nums" style={{ fontSize: 11, marginTop: 2 }}>
+                      계좌번호: {acc.maskedAccountNumber}
+                    </div>
+                  )}
                 </div>
-                {acc.bankName ? (
+                {acc.bankCode ? (
+                  <Badge variant="info">{BANK_CODE_LABELS[acc.bankCode] ?? acc.bankCode}</Badge>
+                ) : acc.bankName ? (
                   services.isMockMode ? (
                     <Badge variant="warning">{acc.bankName} (Mock)</Badge>
                   ) : (
@@ -226,6 +253,30 @@ export const AssetsPage: React.FC = () => {
             <label className="field-label" htmlFor="acc-init">초기 잔액 (원)</label>
             <input id="acc-init" type="number" className="input tabular-nums" value={initialBalance} onChange={(e) => setInitialBalance(e.target.value)} required />
           </div>
+          <div className="field">
+            <label className="field-label" htmlFor="acc-bank">자동 수집 연동 은행 (선택)</label>
+            <select id="acc-bank" className="select" value={bankCode} onChange={(e) => setBankCode(e.target.value)}>
+              <option value="">선택 안 함 (수동 계좌)</option>
+              <option value="KAKAOBANK">카카오뱅크</option>
+              <option value="IBK">IBK기업은행</option>
+              <option value="WOORI">우리은행</option>
+            </select>
+          </div>
+          <div className="field">
+            <label className="field-label" htmlFor="acc-num">계좌번호 / 마스킹 계좌번호 (자동 매칭용, 선택)</label>
+            <input
+              id="acc-num"
+              className="input tabular-nums"
+              placeholder="예: 1002-255-135*** 또는 3333-01-1234567"
+              maxLength={64}
+              value={maskedAccountNumber}
+              onChange={(e) => setMaskedAccountNumber(e.target.value)}
+            />
+            <div className="text-muted" style={{ fontSize: 11 }}>
+              알림에 포함된 계좌번호(또는 마스킹 패턴)와 유일하게 일치할 때만 자동 연결됩니다.
+            </div>
+          </div>
+          {formError && <div className="banner banner-danger" role="alert">{formError}</div>}
           <Button type="submit" variant="primary" fullWidth loading={saving}>저장</Button>
         </form>
       </Modal>

@@ -52,14 +52,20 @@ export interface TransactionService {
     input: Partial<Pick<Transaction, 'txType' | 'amount' | 'txDate' | 'categoryId' | 'accountId' | 'fromAccountId' | 'toAccountId' | 'title' | 'memo'>>
   ): Promise<Transaction>;
   remove(id: string): Promise<void>;
+  listTrash(): Promise<Transaction[]>;
+  restore(id: string): Promise<Transaction>;
+  permanentDelete(id: string): Promise<void>;
+  listOriginalCandidates(id: string): Promise<Transaction[]>;
+  linkOriginalTransaction(id: string, originalTxId: string): Promise<Transaction>;
+  unlinkOriginalTransaction(id: string): Promise<Transaction>;
   exportCsv(filter?: TransactionFilter): Promise<string>;
 }
 
 export interface AccountService {
   list(): Promise<Account[]>;
   getById(id: string): Promise<Account | null>;
-  create(input: { name: string; accountType: string; initialBalance: number }): Promise<Account>;
-  update(id: string, input: { name: string; accountType: string; initialBalance: number }): Promise<Account>;
+  create(input: { name: string; accountType: string; initialBalance: number; bankCode?: string | null; maskedAccountNumber?: string | null }): Promise<Account>;
+  update(id: string, input: { name: string; accountType: string; initialBalance: number; bankCode?: string | null; maskedAccountNumber?: string | null }): Promise<Account>;
   setActive(id: string, isActive: boolean): Promise<Account>;
   setHidden(id: string, isHidden: boolean): Promise<Account>;
 }

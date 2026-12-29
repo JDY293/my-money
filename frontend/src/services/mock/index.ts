@@ -17,6 +17,7 @@ function computeBalances(): Account[] {
     map[a.id] = Math.round(Number(a.initialBalance) || 0);
   });
   mockDb.transactions.forEach((tx) => {
+    if (tx.deletedAt) return;
     const amt = Math.round(Number(tx.amount) || 0);
     if (tx.txType === 'INCOME' && tx.accountId && map[tx.accountId] !== undefined) {
       map[tx.accountId] += amt;
@@ -41,7 +42,7 @@ function advanceDate(dateStr: string, frequency: string): string {
 }
 
 function filterTransactions(filter?: TransactionFilter): Transaction[] {
-  let list = [...mockDb.transactions];
+  let list = mockDb.transactions.filter((t) => !t.deletedAt);
   if (filter) {
     if (!filter.from && !filter.to && filter.yearMonth) {
       list = list.filter((t) => t.txDate.startsWith(filter.yearMonth!));
@@ -310,7 +311,7 @@ export function createMockServices(): ServiceContainer {
         return filterTransactions(filter);
       },
       async getById(id) {
-        return mockDb.transactions.find((t) => t.id === id) ?? null;
+        return mockDb.transactions.find((t) => t.id === id && !t.deletedAt) ?? null;
       },
       async create(input) {
         if (input.amount <= 0) throw new Error('1원 이상의 금액을 입력해 주세요.');
@@ -343,7 +344,51 @@ export function createMockServices(): ServiceContainer {
         return updated;
       },
       async remove(id) {
-        mockDb.transactions = mockDb.transactions.filter((t) => t.id !== id);
+        const now = new Date().toISOString();
+        mockDb.transactions = mockDb.transactions.map((t) =>
+          t.id === id && !t.deletedAt ? { ...t, deletedAt: now, updatedAt: now } : t
+        );
+      },
+      async listTrash() {
+        return mockDb.transactions.filter((t) => Boolean(t.deletedAt));
+      },
+      async restore(id) {
+        const idx = mockDb.transactions.findIndex((t) => t.id === id && Boolean(t.deletedAt));
+        if (idx === -1) throw new Error('복구할 거래를 찾을 수 없습니다.');
+        const updated = { ...mockDb.transactions[idx], deletedAt: null, updatedAt: new Date().toISOString() };
+        mockDb.transactions[idx] = updated;
+        return updated;
+      },
+      async permanentDelete(id) {
+        mockDb.transactions = mockDb.transactions.filter((t) => !(t.id === id && Boolean(t.deletedAt)));
+      },
+      async listOriginalCandidates(id) {
+        const target = mockDb.transactions.find((t) => t.id === id);
+        if (!target || (target.txStatus !== 'CANCELED' && target.txStatus !== 'CORRECTED')) return [];
+        const superseded = new Set(mockDb.transactions.map((t) => t.originalTxId).filter(Boolean));
+        return mockDb.transactions.filter(
+          (t) =>
+            t.id !== id &&
+            t.txType === target.txType &&
+            t.txStatus !== 'CANCELED' &&
+            !superseded.has(t.id)
+        );
+      },
+      async linkOriginalTransaction(id, originalTxId) {
+        const target = mockDb.transactions.find((t) => t.id === id);
+        if (!target) throw new Error('거래를 찾을 수 없습니다.');
+        if (target.id === originalTxId) throw new Error('자기 자신을 원거래로 연결할 수 없습니다.');
+        if (target.originalTxId) throw new Error('이미 원거래와 연결된 거래입니다.');
+        target.originalTxId = originalTxId;
+        target.updatedAt = new Date().toISOString();
+        return { ...target };
+      },
+      async unlinkOriginalTransaction(id) {
+        const target = mockDb.transactions.find((t) => t.id === id);
+        if (!target) throw new Error('거래를 찾을 수 없습니다.');
+        target.originalTxId = null;
+        target.updatedAt = new Date().toISOString();
+        return { ...target };
       },
       async exportCsv(filter) {
         const list = filterTransactions(filter);
@@ -385,8 +430,9 @@ export function createMockServices(): ServiceContainer {
           initialBalance: Math.round(Number(input.initialBalance) || 0),
           isActive: true,
           bankConnectionId: null,
+          bankCode: (input.bankCode as Account['bankCode']) ?? null,
           bankName: null,
-          maskedAccountNumber: null,
+          maskedAccountNumber: input.maskedAccountNumber ?? null,
           lastSyncedAt: null,
           createdAt: new Date().toISOString(),
         };
@@ -401,6 +447,8 @@ export function createMockServices(): ServiceContainer {
           name: input.name.trim(),
           accountType: input.accountType,
           initialBalance: Math.round(Number(input.initialBalance) || 0),
+          bankCode: (input.bankCode as Account['bankCode']) ?? null,
+          maskedAccountNumber: input.maskedAccountNumber ?? null,
         };
         return computeBalances().find((a) => a.id === id)!;
       },

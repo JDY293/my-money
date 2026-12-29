@@ -16,7 +16,9 @@ import { useApp } from '../../context/AppContext';
 import { services } from '../../services';
 import { apiRequest } from '../../services/api/httpClient';
 import type { Account, Category, Transaction, TxType } from '../../types/domain';
+import { summarizeEffectiveTransactions } from '../../utils/effectiveTransactions';
 import { downloadTextFile, formatDateTime, formatKRW, formatSignedKRW, getTodayKST } from '../../utils/format';
+import { getPaymentMethodLabel } from '../../utils/paymentMethod';
 
 interface NotificationIngestStatus {
   enabled: boolean;
@@ -46,6 +48,132 @@ export const TransactionsPage: React.FC = () => {
   const [selectedTx, setSelectedTx] = useState<Transaction | null>(null);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [ingestStatus, setIngestStatus] = useState<NotificationIngestStatus | null>(null);
+  const [candidates, setCandidates] = useState<Transaction[]>([]);
+  const [candidatesLoading, setCandidatesLoading] = useState(false);
+  const [linkModalOpen, setLinkModalOpen] = useState(false);
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [trashItems, setTrashItems] = useState<Transaction[]>([]);
+  const [trashLoading, setTrashLoading] = useState(false);
+  const [trashBusyId, setTrashBusyId] = useState<string | null>(null);
+
+  const loadTrash = useCallback(async () => {
+    setTrashLoading(true);
+    try {
+      setTrashItems(await services.transactions.listTrash());
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '휴지통을 불러오지 못했습니다.', 'error');
+    } finally {
+      setTrashLoading(false);
+    }
+  }, [showToast]);
+
+  const openTrash = async () => {
+    setTrashOpen(true);
+    await loadTrash();
+  };
+
+  const handleRestore = async (id: string) => {
+    setTrashBusyId(id);
+    try {
+      await services.transactions.restore(id);
+      setTrashItems((prev) => prev.filter((t) => t.id !== id));
+      bumpDataVersion();
+      showToast('거래가 복구되었습니다.', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '거래 복구에 실패했습니다.', 'error');
+    } finally {
+      setTrashBusyId(null);
+    }
+  };
+
+  const handlePermanentDelete = async (id: string) => {
+    if (!window.confirm('영구 삭제하면 복구할 수 없습니다.\n정말 영구 삭제할까요?')) return;
+    setTrashBusyId(id);
+    try {
+      await services.transactions.permanentDelete(id);
+      setTrashItems((prev) => prev.filter((t) => t.id !== id));
+      showToast('거래가 영구 삭제되었습니다.', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '영구 삭제에 실패했습니다.', 'error');
+    } finally {
+      setTrashBusyId(null);
+    }
+  };
+
+  const txById = new Map(items.map((t) => [t.id, t]));
+  const supersededByMap = new Map<string, Transaction>();
+  for (const t of items) {
+    if (t.originalTxId && (t.txStatus === 'CANCELED' || t.txStatus === 'CORRECTED')) {
+      supersededByMap.set(t.originalTxId, t);
+    }
+  }
+
+  const supersededBadge = (tx: Transaction) => {
+    const child = supersededByMap.get(tx.id);
+    if (!child) return null;
+    if (child.txStatus === 'CANCELED') return <Badge variant="neutral">취소됨(원거래)</Badge>;
+    if (child.txStatus === 'CORRECTED') return <Badge variant="neutral">정정됨(원거래)</Badge>;
+    return null;
+  };
+
+  const openOriginalCandidates = async (tx: Transaction) => {
+    setLinkModalOpen(true);
+    setCandidatesLoading(true);
+    setCandidates([]);
+    try {
+      setCandidates(await services.transactions.listOriginalCandidates(tx.id));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '후보 거래를 불러오지 못했습니다.', 'error');
+    } finally {
+      setCandidatesLoading(false);
+    }
+  };
+
+  const handleLinkOriginal = async (childId: string, originalTxId: string) => {
+    setLinkBusy(true);
+    try {
+      const updated = await services.transactions.linkOriginalTransaction(childId, originalTxId);
+      setSelectedTx(updated);
+      setLinkModalOpen(false);
+      bumpDataVersion();
+      showToast('원거래와 연결되었습니다.', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '원거래 연결에 실패했습니다.', 'error');
+    } finally {
+      setLinkBusy(false);
+    }
+  };
+
+  const handleUnlinkOriginal = async (tx: Transaction) => {
+    const msg =
+      tx.txStatus === 'CORRECTED'
+        ? '원거래 연결을 해제할까요?\n해제하면 정정 거래와 원거래가 모두 유효 거래로 잡혀 임시 중복 집계될 수 있습니다.'
+        : '원거래 연결을 해제할까요?\n해제하면 원거래가 다시 유효 거래 합계에 포함됩니다.';
+    if (!window.confirm(msg)) return;
+    setLinkBusy(true);
+    try {
+      const updated = await services.transactions.unlinkOriginalTransaction(tx.id);
+      setSelectedTx(updated);
+      bumpDataVersion();
+      showToast('원거래 연결이 해제되었습니다.', 'default');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '연결 해제에 실패했습니다.', 'error');
+    } finally {
+      setLinkBusy(false);
+    }
+  };
+
+  const openTxById = async (id: string) => {
+    const local = txById.get(id);
+    if (local) {
+      setSelectedTx(local);
+      return;
+    }
+    const fetched = await services.transactions.getById(id);
+    if (fetched) setSelectedTx(fetched);
+    else showToast('거래를 찾을 수 없습니다.', 'error');
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -86,12 +214,7 @@ export const TransactionsPage: React.FC = () => {
   const catMap = Object.fromEntries(categories.map((c) => [c.id, c]));
   const accMap = Object.fromEntries(accounts.map((a) => [a.id, a]));
 
-  const totalIncome = items
-    .filter((t) => t.txType === 'INCOME' && t.txStatus !== 'CANCELED')
-    .reduce((s, t) => s + t.amount, 0);
-  const totalExpense = items
-    .filter((t) => t.txType === 'EXPENSE' && t.txStatus !== 'CANCELED')
-    .reduce((s, t) => s + t.amount, 0);
+  const { income: totalIncome, expense: totalExpense } = summarizeEffectiveTransactions(items);
 
   const resetFilters = () => {
     setQuery('');
@@ -117,11 +240,11 @@ export const TransactionsPage: React.FC = () => {
   };
 
   const handleDelete = async (id: string) => {
-    if (!window.confirm('이 거래내역을 삭제할까요?')) return;
+    if (!window.confirm('이 거래내역을 휴지통으로 이동할까요?\n휴지통에서 30일 이내 복구할 수 있습니다.')) return;
     await services.transactions.remove(id);
     setSelectedTx(null);
     bumpDataVersion();
-    showToast('거래가 삭제되었습니다.', 'success');
+    showToast('거래가 휴지통으로 이동되었습니다.', 'success');
   };
 
   const groupedByDate = items.reduce<Record<string, Transaction[]>>((acc, tx) => {
@@ -206,6 +329,9 @@ export const TransactionsPage: React.FC = () => {
             >
               <RefreshCw size={14} aria-hidden="true" />
               새로고침
+            </Button>
+            <Button variant="outline" size="sm" onClick={openTrash}>
+              휴지통
             </Button>
             <Button variant="outline" size="sm" onClick={handleExportCsv}>
               <Download size={14} aria-hidden="true" />
@@ -338,6 +464,7 @@ export const TransactionsPage: React.FC = () => {
                   <th>거래 내용</th>
                   <th>카테고리</th>
                   <th>계좌</th>
+                  <th>결제수단</th>
                   <th>출처</th>
                   <th className="text-right">금액</th>
                 </tr>
@@ -353,6 +480,7 @@ export const TransactionsPage: React.FC = () => {
                       <div className="row" style={{ gap: 6 }}>
                         <span className="font-semibold">{tx.title || '-'}</span>
                         {txStatusBadge(tx.txStatus)}
+                        {supersededBadge(tx)}
                       </div>
                       {tx.memo && <div className="text-muted" style={{ fontSize: 12 }}>{tx.memo}</div>}
                     </td>
@@ -365,8 +493,11 @@ export const TransactionsPage: React.FC = () => {
                     <td>
                       {tx.txType === 'TRANSFER'
                         ? `${accMap[tx.fromAccountId ?? '']?.name ?? '삭제됨'} → ${accMap[tx.toAccountId ?? '']?.name ?? '삭제됨'}`
-                        : accMap[tx.accountId ?? '']?.name ?? '계좌 없음'}
+                        : tx.accountId && accMap[tx.accountId]?.name
+                        ? accMap[tx.accountId].name
+                        : <Badge variant="warning">계좌 미연결</Badge>}
                     </td>
+                    <td>{getPaymentMethodLabel(tx.paymentMethod, tx.paymentMethodName)}</td>
                     <td>{sourceLabel(tx.sourceType)}</td>
                     <td
                       className={`text-right font-bold tabular-nums ${
@@ -414,12 +545,17 @@ export const TransactionsPage: React.FC = () => {
                           <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
                             <span className="font-semibold truncate">{tx.title || '거래'}</span>
                             {txStatusBadge(tx.txStatus)}
+                            {supersededBadge(tx)}
                             {tx.sourceType === 'ANDROID_NOTIFICATION' && sourceLabel(tx.sourceType)}
                           </div>
                           <div className="text-muted" style={{ fontSize: 12 }}>
                             {tx.txType === 'TRANSFER'
                               ? `${accMap[tx.fromAccountId ?? '']?.name ?? ''} → ${accMap[tx.toAccountId ?? '']?.name ?? ''}`
-                              : `${catMap[tx.categoryId ?? '']?.name ?? '미분류'} · ${accMap[tx.accountId ?? '']?.name ?? '계좌 없음'}`}
+                              : `${catMap[tx.categoryId ?? '']?.name ?? '미분류'} · ${
+                                  tx.accountId && accMap[tx.accountId]?.name
+                                    ? accMap[tx.accountId].name
+                                    : '계좌 미연결'
+                                }`}
                           </div>
                         </div>
                         <span
@@ -466,10 +602,55 @@ export const TransactionsPage: React.FC = () => {
               <div className="kv-row"><span className="text-muted">거래 내용</span><strong>{selectedTx.title || '-'}</strong></div>
               <div className="kv-row"><span className="text-muted">카테고리</span><strong>{selectedTx.txType === 'TRANSFER' ? '-' : catMap[selectedTx.categoryId ?? '']?.name ?? '미분류'}</strong></div>
               <div className="kv-row"><span className="text-muted">출처</span>{sourceLabel(selectedTx.sourceType)}</div>
+              {selectedTx.txType !== 'TRANSFER' && (
+                <div className="kv-row">
+                  <span className="text-muted">연결 계좌</span>
+                  {selectedTx.accountId && accMap[selectedTx.accountId]?.name ? (
+                    <strong>{accMap[selectedTx.accountId].name}</strong>
+                  ) : (
+                    <Badge variant="warning">계좌 미연결</Badge>
+                  )}
+                </div>
+              )}
+              <div className="kv-row"><span className="text-muted">결제수단</span><strong>{getPaymentMethodLabel(selectedTx.paymentMethod, selectedTx.paymentMethodName)}</strong></div>
               <div className="kv-row"><span className="text-muted">분류 방식</span>{categorySourceBadge(selectedTx) ?? <span>-</span>}</div>
               <div className="kv-row"><span className="text-muted">거래 상태</span>{txStatusBadge(selectedTx.txStatus) ?? <Badge variant="success">정상</Badge>}</div>
               {selectedTx.originalTxId && (
-                <div className="kv-row"><span className="text-muted">원거래 ID</span><span className="tabular-nums" style={{ fontSize: 12 }}>{selectedTx.originalTxId}</span></div>
+                <div className="kv-row">
+                  <span className="text-muted">연결된 원거래</span>
+                  <div className="row" style={{ gap: 6 }}>
+                    <Button variant="outline" size="sm" onClick={() => openTxById(selectedTx.originalTxId!)}>
+                      원거래 보기
+                    </Button>
+                    <Button variant="danger" size="sm" loading={linkBusy} onClick={() => handleUnlinkOriginal(selectedTx)}>
+                      연결 해제
+                    </Button>
+                  </div>
+                </div>
+              )}
+              {(selectedTx.txStatus === 'CANCELED' || selectedTx.txStatus === 'CORRECTED') && !selectedTx.originalTxId && (
+                <div className="kv-row">
+                  <span className="text-muted">원거래 연결</span>
+                  <Button variant="secondary" size="sm" onClick={() => openOriginalCandidates(selectedTx)}>
+                    원거래 연결
+                  </Button>
+                </div>
+              )}
+              {supersededByMap.get(selectedTx.id) && (
+                <div className="kv-row">
+                  <span className="text-muted">취소·정정 이력</span>
+                  <div className="row" style={{ gap: 6 }}>
+                    {txStatusBadge(supersededByMap.get(selectedTx.id)!.txStatus)}
+                    <Button variant="outline" size="sm" onClick={() => setSelectedTx(supersededByMap.get(selectedTx.id)!)}>
+                      상세 보기
+                    </Button>
+                  </div>
+                </div>
+              )}
+              {selectedTx.txStatus === 'CORRECTED' && !selectedTx.originalTxId && (
+                <div className="banner banner-warning" style={{ fontSize: 12 }}>
+                  정정 거래가 원거래와 연결되지 않으면 합계에서 중복 집계될 수 있습니다. 원거래를 선택해 연결해 주세요.
+                </div>
               )}
               <div className="kv-row"><span className="text-muted">메모</span><span>{selectedTx.memo || '-'}</span></div>
             </div>
@@ -488,6 +669,88 @@ export const TransactionsPage: React.FC = () => {
       {/* Mobile Filter Sheet */}
       <Modal open={filterSheetOpen} title="상세 필터" onClose={() => setFilterSheetOpen(false)}>
         {filterFormBody}
+      </Modal>
+
+      {/* Trash Modal (Soft-Deleted Transactions) */}
+      <Modal open={trashOpen} title="거래 휴지통" onClose={() => setTrashOpen(false)}>
+        <div className="stack-sm">
+          <div className="banner banner-info" style={{ fontSize: 12 }}>
+            삭제된 거래는 영구 삭제되지 않고 휴지통에 보관됩니다 (권장 보관 30일, 자동 삭제 없음).
+            복구하면 원래 계좌 연결·잔액·통계에 즉시 반영됩니다.
+          </div>
+          {trashLoading ? (
+            <SkeletonBlock height={120} />
+          ) : trashItems.length === 0 ? (
+            <EmptyState title="휴지통이 비어 있습니다." description="삭제된 거래가 여기에 보관됩니다." />
+          ) : (
+            <div className="stack-xs" style={{ maxHeight: 360, overflowY: 'auto' }}>
+              {trashItems.map((tx) => (
+                <div key={tx.id} className="kv-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div className="font-semibold truncate">{tx.title || '거래'}</div>
+                    <div className="text-muted tabular-nums" style={{ fontSize: 12 }}>
+                      {tx.txDate} · {formatSignedKRW(tx.amount, tx.txType)}
+                      {tx.deletedAt ? ` · 삭제 ${formatDateTime(tx.deletedAt)}` : ''}
+                    </div>
+                  </div>
+                  <div className="row" style={{ gap: 6 }}>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      loading={trashBusyId === tx.id}
+                      onClick={() => handleRestore(tx.id)}
+                    >
+                      복구
+                    </Button>
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      loading={trashBusyId === tx.id}
+                      onClick={() => handlePermanentDelete(tx.id)}
+                    >
+                      영구 삭제
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      {/* Original Transaction Candidate Picker */}
+      <Modal open={linkModalOpen} title="원거래 후보 선택" onClose={() => setLinkModalOpen(false)}>
+        <div className="stack-sm">
+          <div className="banner banner-info" style={{ fontSize: 12 }}>
+            금액·날짜 기준으로 후보를 추천할 뿐 자동 연결하지 않습니다. 직접 확인 후 원거래를 선택해 주세요.
+          </div>
+          {candidatesLoading ? (
+            <SkeletonBlock height={120} />
+          ) : candidates.length === 0 ? (
+            <EmptyState title="연결 가능한 후보 거래가 없습니다." description="전후 14일 내 동일 유형의 미대체 거래가 없습니다." />
+          ) : (
+            <div className="stack-xs" style={{ maxHeight: 320, overflowY: 'auto' }}>
+              {candidates.map((cand) => (
+                <div key={cand.id} className="kv-row" style={{ gap: 8, alignItems: 'center' }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div className="font-semibold truncate">{cand.title || '거래'}</div>
+                    <div className="text-muted tabular-nums" style={{ fontSize: 12 }}>
+                      {cand.txType === 'INCOME' ? '수입' : cand.txType === 'EXPENSE' ? '지출' : '이체'} · {cand.txDate} · {formatKRW(cand.amount)}
+                    </div>
+                  </div>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    loading={linkBusy}
+                    onClick={() => selectedTx && handleLinkOriginal(selectedTx.id, cand.id)}
+                  >
+                    연결
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </Modal>
     </div>
   );

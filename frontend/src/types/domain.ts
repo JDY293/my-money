@@ -1,4 +1,7 @@
 export type TxType = 'INCOME' | 'EXPENSE' | 'TRANSFER';
+export type BuiltInPaymentMethod = 'CASH' | 'TRANSFER' | 'DEBIT_CARD' | 'CREDIT_CARD' | 'OTHER';
+export type PaymentMethod = BuiltInPaymentMethod | (string & {});
+export type PaymentMethodBankCode = 'KAKAOBANK' | 'IBK' | 'WOORI';
 export type SourceType = 'MANUAL' | 'EXCEL_IMPORT' | 'BANK_API' | 'RECURRING' | 'ANDROID_NOTIFICATION';
 export type Frequency = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY';
 export type OccurrenceStatus = 'PENDING' | 'CONFIRMED' | 'SKIPPED';
@@ -51,6 +54,7 @@ export interface Account {
   isActive: boolean;
   isHidden?: boolean;
   bankConnectionId: string | null;
+  bankCode?: PaymentMethodBankCode | null;
   bankName: string | null;
   maskedAccountNumber: string | null;
   lastSyncedAt: string | null;
@@ -85,8 +89,43 @@ export interface Transaction {
   originalTxId?: string | null;
   categorySource?: 'AUTO' | 'USER';
   categoryConfidence?: number;
+  paymentMethod?: PaymentMethod;
+  paymentMethodName?: string;
+  deletedAt?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface LinkedAccountSummary {
+  id: string;
+  name: string;
+  maskedAccountNumber: string | null;
+  isActive: boolean;
+  matchReady: boolean;
+}
+
+export interface BankAccountLinkStatus {
+  bankCode: PaymentMethodBankCode;
+  bankName: string;
+  accountCount: number;
+  matchReadyAccountCount: number;
+  accounts: LinkedAccountSummary[];
+}
+
+export interface CustomPaymentMethod {
+  id: string;
+  code: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BankPaymentMethodSetting {
+  bankCode: PaymentMethodBankCode;
+  bankName: string;
+  paymentMethod: PaymentMethod;
+  paymentMethodName?: string;
+  updatedAt: string | null;
 }
 
 export interface TransactionFilter {

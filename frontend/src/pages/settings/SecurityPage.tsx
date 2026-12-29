@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Badge, Button, Card, PageHeader } from '../../components/ui';
 import { useApp } from '../../context/AppContext';
 import { services } from '../../services';
 import { apiRequest } from '../../services/api/httpClient';
-import type { UserSession } from '../../types/domain';
+import type { BankAccountLinkStatus, UserSession } from '../../types/domain';
 import { formatDateTime } from '../../utils/format';
 import { SettingsLayout } from './SettingsNav';
 
@@ -41,8 +42,26 @@ export const SecurityPage: React.FC = () => {
   const [deviceError, setDeviceError] = useState('');
   const [pairing, setPairing] = useState<PairingCodeIssued | null>(null);
   const [deviceBusy, setDeviceBusy] = useState(false);
+  const [accountLinks, setAccountLinks] = useState<BankAccountLinkStatus[]>([]);
+  const [accountLinkError, setAccountLinkError] = useState('');
 
   const loadSessions = () => services.auth.getSessions().then(setSessions);
+
+  const loadAccountLinks = async () => {
+    if (services.isMockMode) {
+      setAccountLinks([]);
+      setAccountLinkError('');
+      return;
+    }
+    setAccountLinkError('');
+    try {
+      const list = await apiRequest<BankAccountLinkStatus[]>('/notification-ingest/account-links');
+      setAccountLinks(list);
+    } catch (err) {
+      setAccountLinks([]);
+      setAccountLinkError(err instanceof Error ? err.message : '계좌 연결 상태를 불러오지 못했습니다.');
+    }
+  };
 
   const loadDevices = async () => {
     if (services.isMockMode) {
@@ -68,6 +87,7 @@ export const SecurityPage: React.FC = () => {
   useEffect(() => {
     loadSessions();
     loadDevices();
+    loadAccountLinks();
   }, []);
 
   const handleChangePw = async (e: React.FormEvent) => {
@@ -168,6 +188,80 @@ export const SecurityPage: React.FC = () => {
               )}
             </div>
           ))}
+        </Card>
+
+        <Card className="stack-md">
+          <div className="row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
+            <div>
+              <h2 className="card-title">자동 수집 거래 계좌 연결</h2>
+              <div className="text-muted" style={{ fontSize: 12 }}>
+                자산 및 계좌 관리에 등록된 계좌의 은행과 계좌번호(마스킹 패턴)를 기준으로
+                알림 수집 거래가 유일하게 일치할 때만 해당 계좌에 자동 연결됩니다.
+              </div>
+            </div>
+            <Link to="/assets" className="btn btn-outline btn-sm">자산 및 계좌 관리</Link>
+          </div>
+
+          {services.isMockMode ? (
+            <div className="banner banner-warning">
+              실제 Backend 연결 모드에서만 자동 수집 거래 계좌 연결 상태를 확인할 수 있습니다.
+            </div>
+          ) : (
+            <>
+              {accountLinkError && <div className="banner banner-danger" role="alert">{accountLinkError}</div>}
+              {accountLinks.length === 0 && !accountLinkError ? (
+                <div className="text-muted" style={{ fontSize: 13 }}>계좌 연결 상태를 불러오는 중입니다.</div>
+              ) : (
+                <div className="stack-sm">
+                  {accountLinks.map((bank) => (
+                    <div key={bank.bankCode} className="stack-xs" style={{ borderTop: '1px solid var(--border-divider)', paddingTop: 10 }}>
+                      <div className="row-between" style={{ flexWrap: 'wrap', gap: 6 }}>
+                        <strong style={{ fontSize: 14 }}>{bank.bankName}</strong>
+                        {bank.accountCount === 0 ? (
+                          <Badge variant="neutral">계좌 미등록</Badge>
+                        ) : bank.matchReadyAccountCount > 0 ? (
+                          <Badge variant="success">자동 연결 가능 ({bank.matchReadyAccountCount}개)</Badge>
+                        ) : (
+                          <Badge variant="warning">계좌번호 미입력</Badge>
+                        )}
+                      </div>
+
+                      {bank.accounts.length === 0 ? (
+                        <div className="text-muted" style={{ fontSize: 12 }}>
+                          등록된 계좌가 없습니다. <Link to="/assets">자산 및 계좌 관리</Link>에서 {bank.bankName} 계좌를 먼저 등록해 주세요.
+                        </div>
+                      ) : (
+                        <div className="stack-xs">
+                          {bank.accounts.map((acc) => (
+                            <div key={acc.id} className="kv-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                              <div>
+                                <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                                  <strong style={{ fontSize: 13 }}>{acc.name}</strong>
+                                  {!acc.isActive && <Badge variant="neutral">비활성</Badge>}
+                                  {acc.matchReady ? (
+                                    <Badge variant="info">자동 매칭 준비됨</Badge>
+                                  ) : (
+                                    <Badge variant="warning">계좌번호 확인 필요</Badge>
+                                  )}
+                                </div>
+                                <div className="text-muted tabular-nums" style={{ fontSize: 12 }}>
+                                  {acc.maskedAccountNumber || '계좌번호 미입력'}
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="banner banner-info" style={{ fontSize: 12 }}>
+                알림에 계좌번호가 없거나 여러 계좌가 동시에 일치하는 경우, 거래는 삭제되지 않고
+                <strong> 계좌 미연결</strong> 상태로 안전하게 저장됩니다.
+              </div>
+            </>
+          )}
         </Card>
 
         <Card className="stack-sm">

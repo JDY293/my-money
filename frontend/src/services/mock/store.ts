@@ -21,6 +21,7 @@ export interface RawAccount {
   isActive: boolean;
   isHidden?: boolean;
   bankConnectionId: string | null;
+  bankCode?: 'KAKAOBANK' | 'IBK' | 'WOORI' | null;
   bankName: string | null;
   maskedAccountNumber: string | null;
   lastSyncedAt: string | null;
