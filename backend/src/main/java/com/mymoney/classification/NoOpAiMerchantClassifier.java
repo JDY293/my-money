@@ -1,5 +1,6 @@
 package com.mymoney.classification;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 /**
@@ -8,6 +9,7 @@ import org.springframework.stereotype.Component;
  * - 실제 AI 모델이 연결되지 않은 상태를 AI 분석 완료로 허위 표시하지 않는다.
  */
 @Component
+@ConditionalOnProperty(name = "app.classification.provider", havingValue = "none", matchIfMissing = true)
 public class NoOpAiMerchantClassifier implements AiMerchantClassifier {
     @Override
     public AiClassificationResult classify(AiClassificationRequest request) {

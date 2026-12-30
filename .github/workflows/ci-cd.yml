@@ -57,7 +57,9 @@ jobs:
           --tests com.mymoney.auth.EmailVerificationTest
           --tests com.mymoney.notification.NotificationIngestTest
           --tests com.mymoney.policy.PolicyAndRetentionTest
+          --tests com.mymoney.ai.AiProviderArchitectureTest
           --tests com.mymoney.classification.MerchantClassificationTest
+          --tests com.mymoney.classification.OllamaAiMerchantClassifierTest
           --tests com.mymoney.OracleTestIsolationGuardTest
           --tests com.mymoney.AuthAndIsolationTest
           --no-daemon
