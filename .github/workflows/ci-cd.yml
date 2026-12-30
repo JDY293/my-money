@@ -113,11 +113,16 @@ jobs:
             "$ORACLE_IMAGE"
 
           ORACLE_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$ORACLE_CONTAINER_NAME")"
-          if [ -z "$ORACLE_IP" ]; then
-            echo "ERROR: Failed to resolve container IP for $ORACLE_CONTAINER_NAME." >&2
+          if [ -z "$ORACLE_IP" ] || ! printf '%s' "$ORACLE_IP" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+            echo "ERROR: Invalid or empty container IPv4 for $ORACLE_CONTAINER_NAME." >&2
+            exit 1
+          fi
+          if ! python3 -c "import ipaddress, sys; ipaddress.IPv4Address(sys.argv[1])" "$ORACLE_IP" >/dev/null 2>&1; then
+            echo "ERROR: Container IP failed strict IPv4 validation for $ORACLE_CONTAINER_NAME." >&2
             exit 1
           fi
           echo "$ORACLE_IP $ORACLE_TEST_HOST" | sudo tee -a /etc/hosts >/dev/null
+          echo "ORACLE_CONTAINER_IP=$ORACLE_IP" >> "$GITHUB_ENV"
           echo "Registered isolated Oracle host alias $ORACLE_TEST_HOST -> container bridge network."
 
       - name: Wait for Isolated Oracle PDB Health Check
@@ -135,11 +140,20 @@ jobs:
 
       - name: Verify Isolated Oracle PDB, Listener, and Test User Readiness
         run: |
+          if [ -z "${ORACLE_CONTAINER_IP:-}" ]; then
+            echo "ERROR: ORACLE_CONTAINER_IP is missing." >&2
+            exit 1
+          fi
           for i in $(seq 1 12); do
+            if ! python3 -c "import socket, sys; s=socket.create_connection((sys.argv[1], 1521), timeout=3); s.close()" "$ORACLE_TEST_HOST" >/dev/null 2>&1; then
+              echo "Waiting for TCP 1521 reachability on $ORACLE_TEST_HOST (attempt $i/12)..."
+              sleep 5
+              continue
+            fi
             RC=0
-            OUT="$(docker exec -e TEST_PDB="$ORACLE_TEST_PDB" -e TEST_USER="$ORACLE_TEST_USERNAME" -e TEST_PW="$ORACLE_ISOLATED_TEST_PASSWORD" "$ORACLE_CONTAINER_NAME" bash -c '
+            OUT="$(docker exec -e TEST_PDB="$ORACLE_TEST_PDB" -e TEST_USER="$ORACLE_TEST_USERNAME" -e TEST_PW="$ORACLE_ISOLATED_TEST_PASSWORD" -e TEST_HOST_IP="$ORACLE_CONTAINER_IP" "$ORACLE_CONTAINER_NAME" bash -c '
               set -o pipefail
-              printf "WHENEVER SQLERROR EXIT FAILURE\nSET HEADING OFF FEEDBACK OFF PAGESIZE 0 TRIMSPOOL ON\nCONNECT %s/\"%s\"@//%s:1521/%s\nSELECT USER || '\''|'\'' || SYS_CONTEXT('\''USERENV'\'','\''CON_NAME'\'') || '\''|'\'' || COUNT(*) FROM SESSION_PRIVS WHERE PRIVILEGE = '\''CREATE TABLE'\'';\nEXIT;\n" "$TEST_USER" "$TEST_PW" "$(hostname)" "$TEST_PDB" | sqlplus -S /nolog
+              printf "WHENEVER SQLERROR EXIT FAILURE\nSET HEADING OFF FEEDBACK OFF PAGESIZE 0 TRIMSPOOL ON\nCONNECT %s/\"%s\"@//%s:1521/%s\nSELECT USER || '\''|'\'' || SYS_CONTEXT('\''USERENV'\'','\''CON_NAME'\'') || '\''|'\'' || COUNT(*) FROM SESSION_PRIVS WHERE PRIVILEGE = '\''CREATE TABLE'\'';\nEXIT;\n" "$TEST_USER" "$TEST_PW" "$TEST_HOST_IP" "$TEST_PDB" | sqlplus -S /nolog
             ' 2>&1)" || RC=$?
             if [ "$RC" -eq 0 ] && printf '%s\n' "$OUT" | tr -d ' \t\r' | grep -Fxq "${ORACLE_TEST_USERNAME}|${ORACLE_TEST_PDB}|1"; then
               echo "Verified isolated PDB ($ORACLE_TEST_PDB), listener, unlocked user ($ORACLE_TEST_USERNAME), and CREATE TABLE privilege (attempt $i)."
