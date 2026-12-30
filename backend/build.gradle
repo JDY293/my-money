@@ -44,5 +44,39 @@ dependencies {
 }
 
 tasks.named('test') {
-	useJUnitPlatform()
+	useJUnitPlatform {
+		excludeTags 'oracle-integration'
+	}
+}
+
+tasks.register('oracleIntegrationTest', Test) {
+	description = 'Runs OracleIntegrationTest ONLY against an explicitly configured isolated non-production Oracle instance.'
+	group = 'verification'
+	testClassesDirs = sourceSets.test.output.classesDirs
+	classpath = sourceSets.test.runtimeClasspath
+	useJUnitPlatform {
+		includeTags 'oracle-integration'
+	}
+	doFirst {
+		if (!'true'.equalsIgnoreCase(System.getenv('RUN_ORACLE_INTEGRATION_TESTS'))) {
+			throw new GradleException('Refusing to run oracleIntegrationTest: RUN_ORACLE_INTEGRATION_TESTS=true is required.')
+		}
+		def url = (System.getenv('ORACLE_ISOLATED_TEST_URL') ?: '').trim()
+		def user = (System.getenv('ORACLE_ISOLATED_TEST_USERNAME') ?: '').trim()
+		def pw = (System.getenv('ORACLE_ISOLATED_TEST_PASSWORD') ?: '').trim()
+		if (!url || !user || !pw) {
+			throw new GradleException('Refusing to run oracleIntegrationTest: ORACLE_ISOLATED_TEST_URL, USERNAME, and PASSWORD must all be explicitly set.')
+		}
+		if (!(url ==~ /^jdbc:oracle:thin:@\/\/[a-zA-Z0-9.-]+(:\d+)?\/[a-zA-Z0-9_.-]+$/)) {
+			throw new GradleException('Refusing to run oracleIntegrationTest: unrecognized JDBC URL format (fail-closed).')
+		}
+		def lowerUrl = url.toLowerCase(java.util.Locale.ROOT)
+		def forbiddenTokens = ['localhost', '127.0.0.1', '::1', '0.0.0.0', 'freepdb1']
+		if (forbiddenTokens.any { lowerUrl.contains(it) }) {
+			throw new GradleException('Refusing to run oracleIntegrationTest: production-like host or service (localhost/127.0.0.1/FREEPDB1) is forbidden.')
+		}
+		if (user.equalsIgnoreCase('MY_MONEY_APP')) {
+			throw new GradleException('Refusing to run oracleIntegrationTest: production schema MY_MONEY_APP is forbidden.')
+		}
+	}
 }

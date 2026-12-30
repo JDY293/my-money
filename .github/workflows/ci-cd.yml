@@ -51,9 +51,14 @@ jobs:
           ./gradlew test
           --tests com.mymoney.common.DbValuesTest
           --tests com.mymoney.bank.BankIntegrationUnitTest
+          --tests com.mymoney.bank.OAuthStateAndCallbackTest
+          --tests com.mymoney.bank.OAuthTokenRefreshTest
           --tests com.mymoney.auth.EmailConfigBindingTest
           --tests com.mymoney.auth.EmailVerificationTest
+          --tests com.mymoney.notification.NotificationIngestTest
           --tests com.mymoney.policy.PolicyAndRetentionTest
+          --tests com.mymoney.classification.MerchantClassificationTest
+          --tests com.mymoney.OracleTestIsolationGuardTest
           --tests com.mymoney.AuthAndIsolationTest
           --no-daemon
 
@@ -70,8 +75,10 @@ jobs:
     env:
       ORACLE_IMAGE: gvenzl/oracle-free:23-slim-faststart
       ORACLE_CONTAINER_NAME: mymoney-oracle-ci
-      ORACLE_TEST_URL: jdbc:oracle:thin:@//localhost:1521/FREEPDB1
-      ORACLE_TEST_USERNAME: MY_MONEY_APP
+      ORACLE_TEST_HOST: mymoney-oracle-ci
+      ORACLE_TEST_PDB: MYMONEYTEST
+      ORACLE_TEST_USERNAME: MY_MONEY_TEST
+      ORACLE_TEST_URL: jdbc:oracle:thin:@//mymoney-oracle-ci:1521/MYMONEYTEST
       JWT_SECRET: ci-only-ephemeral-secret-key-with-at-least-32-chars
 
     steps:
@@ -90,45 +97,78 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Start Oracle Database Free Container (Ephemeral CI Credentials)
+      - name: Start Isolated Oracle Database Free Container (Custom PDB & Ephemeral CI Credentials)
         run: |
           ORACLE_SYS_PW="$(openssl rand -hex 16)"
           ORACLE_APP_PW="$(openssl rand -hex 16)"
           echo "::add-mask::$ORACLE_SYS_PW"
           echo "::add-mask::$ORACLE_APP_PW"
-          echo "ORACLE_TEST_PASSWORD=$ORACLE_APP_PW" >> "$GITHUB_ENV"
-          echo "ORACLE_DB_URL=$ORACLE_TEST_URL" >> "$GITHUB_ENV"
-          echo "ORACLE_DB_USERNAME=$ORACLE_TEST_USERNAME" >> "$GITHUB_ENV"
-          echo "ORACLE_DB_PASSWORD=$ORACLE_APP_PW" >> "$GITHUB_ENV"
+          echo "ORACLE_ISOLATED_TEST_PASSWORD=$ORACLE_APP_PW" >> "$GITHUB_ENV"
 
           docker run -d --name "$ORACLE_CONTAINER_NAME" \
-            -p 1521:1521 \
             -e ORACLE_PASSWORD="$ORACLE_SYS_PW" \
+            -e ORACLE_DATABASE="$ORACLE_TEST_PDB" \
             -e APP_USER="$ORACLE_TEST_USERNAME" \
             -e APP_USER_PASSWORD="$ORACLE_APP_PW" \
             "$ORACLE_IMAGE"
 
-      - name: Wait for Oracle FREEPDB1 Health Check
+          ORACLE_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$ORACLE_CONTAINER_NAME")"
+          if [ -z "$ORACLE_IP" ]; then
+            echo "ERROR: Failed to resolve container IP for $ORACLE_CONTAINER_NAME." >&2
+            exit 1
+          fi
+          echo "$ORACLE_IP $ORACLE_TEST_HOST" | sudo tee -a /etc/hosts >/dev/null
+          echo "Registered isolated Oracle host alias $ORACLE_TEST_HOST -> container bridge network."
+
+      - name: Wait for Isolated Oracle PDB Health Check
         run: |
           for i in $(seq 1 48); do
             if docker exec "$ORACLE_CONTAINER_NAME" healthcheck.sh >/dev/null 2>&1; then
-              echo "Oracle Database Free is healthy (attempt $i)."
+              echo "Isolated Oracle Database Free ($ORACLE_TEST_PDB) is healthy (attempt $i)."
               exit 0
             fi
             sleep 5
           done
-          echo "Oracle Database Free failed health check."
+          echo "Isolated Oracle Database Free failed health check."
           docker logs "$ORACLE_CONTAINER_NAME" | tail -n 80
           exit 1
 
-      - name: Run Oracle Integration Tests and Flyway V1/V2 Validation
-        run: ./gradlew test --tests com.mymoney.OracleIntegrationTest --no-daemon
+      - name: Verify Isolated Oracle PDB, Listener, and Test User Readiness
+        run: |
+          for i in $(seq 1 12); do
+            OUT="$(docker exec -i -e TEST_PDB="$ORACLE_TEST_PDB" -e TEST_USER="$ORACLE_TEST_USERNAME" -e TEST_PW="$ORACLE_ISOLATED_TEST_PASSWORD" "$ORACLE_CONTAINER_NAME" bash -c '
+              sqlplus -S /nolog <<SQL
+              WHENEVER SQLERROR EXIT FAILURE
+              SET HEADING OFF FEEDBACK OFF PAGESIZE 0
+              CONNECT ${TEST_USER}/"${TEST_PW}"@//$(hostname):1521/${TEST_PDB}
+              SELECT USER || '|' || SYS_CONTEXT('\''USERENV'\'','\''CON_NAME'\'') || '|' || COUNT(*)
+              FROM SESSION_PRIVS
+              WHERE PRIVILEGE = '\''CREATE TABLE'\'';
+              EXIT;
+              SQL
+            ' 2>/dev/null || true)"
+            if echo "$OUT" | grep -q "^${ORACLE_TEST_USERNAME}|${ORACLE_TEST_PDB}|1$"; then
+              echo "Verified isolated PDB ($ORACLE_TEST_PDB), listener, unlocked user ($ORACLE_TEST_USERNAME), and CREATE TABLE privilege (attempt $i)."
+              exit 0
+            fi
+            echo "Waiting for PDB $ORACLE_TEST_PDB and user $ORACLE_TEST_USERNAME readiness (attempt $i/12)..."
+            sleep 5
+          done
+          echo "ERROR: Isolated PDB $ORACLE_TEST_PDB / user $ORACLE_TEST_USERNAME did not become ready in time." >&2
+          exit 1
+
+      - name: Run Isolated Oracle Integration Tests and Flyway Validation
+        env:
+          RUN_ORACLE_INTEGRATION_TESTS: 'true'
+          ORACLE_ISOLATED_TEST_URL: ${{ env.ORACLE_TEST_URL }}
+          ORACLE_ISOLATED_TEST_USERNAME: ${{ env.ORACLE_TEST_USERNAME }}
+        run: ./gradlew oracleIntegrationTest --no-daemon
 
       - name: Verify OracleIntegrationTest Executed Without Skip
         run: |
           python3 - <<'EOF'
           import os, sys, xml.etree.ElementTree as ET
-          xml_path = "build/test-results/test/TEST-com.mymoney.OracleIntegrationTest.xml"
+          xml_path = "build/test-results/oracleIntegrationTest/TEST-com.mymoney.OracleIntegrationTest.xml"
           if not os.path.isfile(xml_path):
               print(f"ERROR: Missing Oracle JUnit XML: {xml_path}", file=sys.stderr)
               sys.exit(1)

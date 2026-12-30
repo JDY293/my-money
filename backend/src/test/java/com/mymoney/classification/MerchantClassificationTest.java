@@ -1,0 +1,444 @@
+package com.mymoney.classification;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
+
+import com.mymoney.auth.AuthDtos.SignupRequest;
+import com.mymoney.auth.AuthService;
+import com.mymoney.ledger.LedgerDtos.AccountUpsertRequest;
+import com.mymoney.ledger.LedgerDtos.TransactionCreateRequest;
+import com.mymoney.ledger.LedgerDtos.TransactionUpdateRequest;
+import com.mymoney.ledger.LedgerService;
+import com.mymoney.notification.NotificationIngestDtos.DevicePairRequest;
+import com.mymoney.notification.NotificationIngestDtos.IngestTransactionRequest;
+import com.mymoney.notification.NotificationIngestService;
+import java.time.LocalDate;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+
+@SpringBootTest
+@ActiveProfiles("test")
+@TestPropertySource(properties = {
+    "spring.datasource.url=jdbc:h2:mem:mymoney_classification;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH",
+    "spring.datasource.driver-class-name=org.h2.Driver",
+    "spring.datasource.username=sa",
+    "spring.datasource.password=",
+    "spring.flyway.enabled=false",
+    "app.classification.ai-timeout-ms=300",
+    "app.bank.mock-enabled=true",
+    "app.email.provider-configured=false"
+})
+class MerchantClassificationTest {
+
+    @Autowired JdbcTemplate jdbcTemplate;
+    @Autowired AuthService authService;
+    @Autowired LedgerService ledgerService;
+    @Autowired NotificationIngestService ingestService;
+    @Autowired MerchantClassificationService classificationService;
+
+    @MockitoBean AiMerchantClassifier aiClassifier;
+
+    @BeforeEach
+    void initSchema() {
+        reset(aiClassifier);
+        when(aiClassifier.classify(any())).thenReturn(AiMerchantClassifier.AiClassificationResult.notAnalyzed("NONE"));
+
+        jdbcTemplate.execute("DROP ALL OBJECTS");
+        jdbcTemplate.execute("""
+            CREATE TABLE users (
+                id UUID PRIMARY KEY, email VARCHAR(255) NOT NULL UNIQUE, password_hash VARCHAR(255) NOT NULL,
+                display_name VARCHAR(100) NOT NULL, email_verified BOOLEAN NOT NULL DEFAULT FALSE,
+                role VARCHAR(32) NOT NULL DEFAULT 'USER', status VARCHAR(32) NOT NULL DEFAULT 'ACTIVE',
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE user_settings (
+                user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                currency VARCHAR(8) NOT NULL DEFAULT 'KRW', theme VARCHAR(16) NOT NULL DEFAULT 'light',
+                updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE refresh_tokens (
+                id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                token_hash VARCHAR(128) NOT NULL UNIQUE, family_id UUID NOT NULL,
+                device_label VARCHAR(255) NOT NULL, expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+                revoked_at TIMESTAMP WITH TIME ZONE, replaced_by UUID,
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE verification_tokens (
+                id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                token_type VARCHAR(32) NOT NULL, token_hash VARCHAR(128) NOT NULL UNIQUE,
+                expires_at TIMESTAMP WITH TIME ZONE NOT NULL, used_at TIMESTAMP WITH TIME ZONE,
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE email_verification_send_logs (
+                id UUID PRIMARY KEY, user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+                email VARCHAR(255) NOT NULL, client_ip VARCHAR(64) NOT NULL,
+                send_type VARCHAR(32) NOT NULL DEFAULT 'EMAIL_VERIFY', status VARCHAR(32) NOT NULL,
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE user_consents (
+                id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                consent_code VARCHAR(64) NOT NULL, policy_version VARCHAR(32) NOT NULL,
+                action VARCHAR(16) NOT NULL, source VARCHAR(16) NOT NULL,
+                occurred_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL
+            );
+            CREATE TABLE bank_connections (
+                id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                provider_code VARCHAR(64) NOT NULL, bank_code VARCHAR(32) NOT NULL, bank_name VARCHAR(64) NOT NULL,
+                status VARCHAR(32) NOT NULL, encrypted_credential_ref VARCHAR(500),
+                auto_sync_enabled BOOLEAN NOT NULL DEFAULT FALSE, last_synced_at TIMESTAMP WITH TIME ZONE,
+                last_sync_status VARCHAR(32), last_inserted_count INT NOT NULL DEFAULT 0,
+                last_skipped_dup_count INT NOT NULL DEFAULT 0, failure_reason VARCHAR(500),
+                is_mock BOOLEAN NOT NULL DEFAULT FALSE,
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE accounts (
+                id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                bank_connection_id UUID REFERENCES bank_connections(id) ON DELETE SET NULL,
+                external_account_id VARCHAR(128), bank_code VARCHAR(32), name VARCHAR(100) NOT NULL, account_type VARCHAR(50) NOT NULL,
+                initial_balance BIGINT NOT NULL DEFAULT 0, masked_account_number VARCHAR(64),
+                is_active BOOLEAN NOT NULL DEFAULT TRUE, is_hidden BOOLEAN NOT NULL DEFAULT FALSE, last_synced_at TIMESTAMP WITH TIME ZONE,
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE categories (
+                id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                name VARCHAR(64) NOT NULL, tx_type VARCHAR(16) NOT NULL, color VARCHAR(16) NOT NULL,
+                is_default BOOLEAN NOT NULL DEFAULT FALSE,
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE recurring_rules (
+                id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                tx_type VARCHAR(16) NOT NULL, title VARCHAR(150) NOT NULL, amount BIGINT NOT NULL,
+                category_id UUID REFERENCES categories(id) ON DELETE SET NULL,
+                account_id UUID REFERENCES accounts(id) ON DELETE SET NULL,
+                frequency VARCHAR(16) NOT NULL, start_date DATE NOT NULL, end_date DATE, next_date DATE NOT NULL,
+                is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE transactions (
+                id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                tx_type VARCHAR(16) NOT NULL, amount BIGINT NOT NULL, tx_date DATE NOT NULL,
+                category_id UUID REFERENCES categories(id) ON DELETE SET NULL,
+                account_id UUID REFERENCES accounts(id) ON DELETE SET NULL,
+                from_account_id UUID REFERENCES accounts(id) ON DELETE SET NULL,
+                to_account_id UUID REFERENCES accounts(id) ON DELETE SET NULL,
+                recurring_rule_id UUID REFERENCES recurring_rules(id) ON DELETE SET NULL,
+                title VARCHAR(200) NOT NULL DEFAULT '', memo VARCHAR(2000) NOT NULL DEFAULT '',
+                source_type VARCHAR(24) NOT NULL DEFAULT 'MANUAL',
+                external_tx_id VARCHAR(160), import_hash VARCHAR(128),
+                tx_status VARCHAR(16) NOT NULL DEFAULT 'NORMAL',
+                original_tx_id UUID,
+                category_source VARCHAR(16) NOT NULL DEFAULT 'USER',
+                category_confidence INT NOT NULL DEFAULT 100,
+                counterparty_name VARCHAR(200),
+                payment_method VARCHAR(64) NOT NULL DEFAULT 'CASH',
+                payment_method_name VARCHAR(40),
+                deleted_at TIMESTAMP WITH TIME ZONE,
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE notification_pairing_codes (
+                id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                code_hash VARCHAR(128) NOT NULL UNIQUE, status VARCHAR(16) NOT NULL,
+                expires_at TIMESTAMP WITH TIME ZONE NOT NULL, consumed_at TIMESTAMP WITH TIME ZONE,
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE notification_devices (
+                id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                device_name VARCHAR(120) NOT NULL, platform VARCHAR(32) NOT NULL,
+                token_hash VARCHAR(128) NOT NULL UNIQUE, status VARCHAR(16) NOT NULL,
+                last_seen_at TIMESTAMP WITH TIME ZONE, revoked_at TIMESTAMP WITH TIME ZONE,
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE merchant_classification_rules (
+                id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                tx_type VARCHAR(16) NOT NULL, normalized_merchant VARCHAR(200) NOT NULL,
+                display_merchant VARCHAR(200) NOT NULL, default_title VARCHAR(200) NOT NULL,
+                category_id UUID REFERENCES categories(id) ON DELETE SET NULL,
+                source VARCHAR(24) NOT NULL, confidence INT NOT NULL DEFAULT 100,
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                CONSTRAINT uk_merchant_class_user_type_key UNIQUE (user_id, tx_type, normalized_merchant)
+            );
+            """);
+    }
+
+    private String pairDevice(UUID userId, String name) {
+        var code = ingestService.issuePairingCode(userId);
+        return ingestService.pairDevice(new DevicePairRequest(code.pairingCode(), name)).deviceToken();
+    }
+
+    private UUID findCategoryId(UUID userId, String txType, String name) {
+        return jdbcTemplate.queryForObject(
+            "SELECT id FROM categories WHERE user_id = ? AND tx_type = ? AND name = ?",
+            UUID.class, userId, txType, name
+        );
+    }
+
+    @Test
+    void merchantNormalizerPreservesBrandsAndStripsBranchesConservatively() {
+        assertEquals("스타벅스", MerchantNameNormalizer.normalize("(주)스타벅스 강남점").key());
+        assertEquals("gs25", MerchantNameNormalizer.normalize("GS25 역삼역점").key());
+        assertEquals("이마트24", MerchantNameNormalizer.normalize("이마트24 본점").key());
+        assertNotEquals(
+            MerchantNameNormalizer.normalize("카페A").key(),
+            MerchantNameNormalizer.normalize("카페B").key()
+        );
+        assertEquals("스타벅스 결제", MerchantNameNormalizer.buildConciseTitle("EXPENSE", "스타벅스", "KAKAOBANK"));
+        assertEquals("SK텔레콤 통신요금", MerchantNameNormalizer.buildConciseTitle("EXPENSE", "SK텔레콤", "KAKAOBANK"));
+    }
+
+    @Test
+    void aiMatchesExistingCategoryThenHistoryReusesWithoutCallingAiAgain() {
+        UUID userId = authService.signup(new SignupRequest("U1", "u1@example.com", "password123")).userId();
+        String token = pairDevice(userId, "Phone1");
+        UUID shoppingCatId = findCategoryId(userId, "EXPENSE", "쇼핑");
+
+        when(aiClassifier.classify(any())).thenReturn(
+            new AiMerchantClassifier.AiClassificationResult(true, "쇼핑", "테스트스토어 결제", 92, "TEST_AI")
+        );
+
+        var r1 = ingestService.ingestTransaction(token, new IngestTransactionRequest(
+            "evt-1", "KAKAOBANK", "EXPENSE", 15000, LocalDate.of(2026, 12, 30), "테스트스토어 강남점", "", "NORMAL"
+        ));
+        assertEquals("INGESTED", r1.status());
+        verify(aiClassifier, times(1)).classify(any());
+
+        var tx1 = ledgerService.getTransaction(userId, r1.transactionId());
+        assertEquals(shoppingCatId, tx1.categoryId());
+        assertEquals("테스트스토어 결제", tx1.title());
+        assertEquals("AI", tx1.categorySource());
+
+        // Second tx from different branch of same merchant -> reuses history WITHOUT calling AI again
+        var r2 = ingestService.ingestTransaction(token, new IngestTransactionRequest(
+            "evt-2", "KAKAOBANK", "EXPENSE", 20000, LocalDate.of(2026, 12, 30), "테스트스토어 판교점", "", "NORMAL"
+        ));
+        assertEquals("INGESTED", r2.status());
+        verify(aiClassifier, times(1)).classify(any()); // Still 1!
+        var tx2 = ledgerService.getTransaction(userId, r2.transactionId());
+        assertEquals(shoppingCatId, tx2.categoryId());
+        assertEquals("테스트스토어 결제", tx2.title());
+    }
+
+    @Test
+    void aiReturningUnknownCategoryIsRejectedAndNeverCreatesNewCategory() {
+        UUID userId = authService.signup(new SignupRequest("U2", "u2@example.com", "password123")).userId();
+        String token = pairDevice(userId, "Phone2");
+        Integer catCountBefore = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM categories WHERE user_id = ?", Integer.class, userId);
+
+        when(aiClassifier.classify(any())).thenReturn(
+            new AiMerchantClassifier.AiClassificationResult(true, "존재하지않는카테고리", "알수없음 결제", 99, "TEST_AI")
+        );
+
+        var r = ingestService.ingestTransaction(token, new IngestTransactionRequest(
+            "evt-unk", "WOORI", "EXPENSE", 5000, LocalDate.of(2026, 12, 30), "신비한상점", "", "NORMAL"
+        ));
+        assertEquals("INGESTED", r.status());
+        assertTrue(r.needsReview());
+        Integer catCountAfter = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM categories WHERE user_id = ?", Integer.class, userId);
+        assertEquals(catCountBefore, catCountAfter); // NO new category created!
+
+        var tx = ledgerService.getTransaction(userId, r.transactionId());
+        assertEquals(findCategoryId(userId, "EXPENSE", "기타"), tx.categoryId());
+    }
+
+    @Test
+    void aiExceptionAndTimeoutDoNotBreakTransactionIngest() {
+        UUID userId = authService.signup(new SignupRequest("U3", "u3@example.com", "password123")).userId();
+        String token = pairDevice(userId, "Phone3");
+
+        doThrow(new RuntimeException("AI down")).when(aiClassifier).classify(any());
+        var rErr = ingestService.ingestTransaction(token, new IngestTransactionRequest(
+            "evt-err", "IBK", "EXPENSE", 4500, LocalDate.of(2026, 12, 30), "스타벅스 역삼점", "", "NORMAL"
+        ));
+        assertEquals("INGESTED", rErr.status());
+        assertEquals(findCategoryId(userId, "EXPENSE", "카페·간식"), ledgerService.getTransaction(userId, rErr.transactionId()).categoryId());
+
+        doAnswer(inv -> {
+            Thread.sleep(1500);
+            return new AiMerchantClassifier.AiClassificationResult(true, "쇼핑", "느린상점", 90, "SLOW_AI");
+        }).when(aiClassifier).classify(any());
+        var rTimeout = ingestService.ingestTransaction(token, new IngestTransactionRequest(
+            "evt-timeout", "KAKAOBANK", "EXPENSE", 9000, LocalDate.of(2026, 12, 30), "느린상점", "", "NORMAL"
+        ));
+        assertEquals("INGESTED", rTimeout.status());
+        assertTrue(rTimeout.needsReview());
+    }
+
+    @Test
+    void userManualCategoryEditTakesPriorityAndIsIsolatedPerUser() {
+        UUID uA = authService.signup(new SignupRequest("UA", "ua@example.com", "password123")).userId();
+        UUID uB = authService.signup(new SignupRequest("UB", "ub@example.com", "password123")).userId();
+        String tokA = pairDevice(uA, "PhoneA");
+        String tokB = pairDevice(uB, "PhoneB");
+        UUID lifeA = findCategoryId(uA, "EXPENSE", "생활용품");
+
+        // Ingest for A initially as 카페·간식 via rule fallback
+        var a1 = ingestService.ingestTransaction(tokA, new IngestTransactionRequest(
+            "evt-a1", "KAKAOBANK", "EXPENSE", 6000, LocalDate.of(2026, 12, 30), "커스텀상점 강남점", "", "NORMAL"
+        ));
+        // User A manually updates category to 생활용품
+        ledgerService.updateTransaction(uA, a1.transactionId(), new TransactionUpdateRequest(
+            null, null, null, lifeA, null, null, null, "커스텀상점 생활비", null
+        ));
+
+        // Next ingest for A reuses USER priority rule without AI
+        reset(aiClassifier);
+        var a2 = ingestService.ingestTransaction(tokA, new IngestTransactionRequest(
+            "evt-a2", "KAKAOBANK", "EXPENSE", 7000, LocalDate.of(2026, 12, 30), "커스텀상점 Hongdae점", "", "NORMAL"
+        ));
+        verify(aiClassifier, never()).classify(any());
+        var txA2 = ledgerService.getTransaction(uA, a2.transactionId());
+        assertEquals(lifeA, txA2.categoryId());
+        assertEquals("USER", txA2.categorySource());
+        assertEquals("커스텀상점 생활비", txA2.title());
+
+        // User B must NOT inherit User A's rule
+        when(aiClassifier.classify(any())).thenReturn(AiMerchantClassifier.AiClassificationResult.notAnalyzed("NONE"));
+        var b1 = ingestService.ingestTransaction(tokB, new IngestTransactionRequest(
+            "evt-b1", "KAKAOBANK", "EXPENSE", 7000, LocalDate.of(2026, 12, 30), "커스텀상점 강남점", "", "NORMAL"
+        ));
+        verify(aiClassifier, times(1)).classify(any());
+        assertEquals(findCategoryId(uB, "EXPENSE", "기타"), ledgerService.getTransaction(uB, b1.transactionId()).categoryId());
+    }
+
+    @Test
+    void concurrentRuleWritesAcrossFiveThreadsProduceSingleRowAndPreserveUserPriority() throws Exception {
+        UUID uA = authService.signup(new SignupRequest("CA", "ca@example.com", "password123")).userId();
+        UUID uB = authService.signup(new SignupRequest("CB", "cb@example.com", "password123")).userId();
+        UUID catLife = findCategoryId(uA, "EXPENSE", "생활용품");
+        UUID catShop = findCategoryId(uA, "EXPENSE", "쇼핑");
+        UUID catB = findCategoryId(uB, "EXPENSE", "식비");
+
+        // 1. 6 concurrent threads (5 for userA same merchant + 1 for userB same merchant)
+        when(aiClassifier.classify(any())).thenReturn(
+            new AiMerchantClassifier.AiClassificationResult(true, "쇼핑", "동시스토어 결제", 90, "CONC_AI")
+        );
+        var ready = new java.util.concurrent.CountDownLatch(6);
+        var start = new java.util.concurrent.CountDownLatch(1);
+        java.util.List<java.util.concurrent.Future<MerchantClassificationService.ClassificationDecision>> futures = new java.util.ArrayList<>();
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(6)) {
+            for (int i = 0; i < 5; i++) {
+                final String branch = "동시스토어 지점" + i + "점";
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    return classificationService.classifyAndResolve(uA, "EXPENSE", branch, "", "KAKAOBANK");
+                }));
+            }
+            futures.add(pool.submit(() -> {
+                ready.countDown();
+                start.await();
+                return classificationService.classifyAndResolve(uB, "EXPENSE", "동시스토어 강남점", "", "KAKAOBANK");
+            }));
+            ready.await();
+            start.countDown();
+            for (var f : futures) {
+                assertNotNull(f.get());
+            }
+        }
+        assertEquals(1, jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM merchant_classification_rules WHERE user_id = ? AND normalized_merchant = '동시스토어'",
+            Integer.class, uA
+        ));
+        assertEquals(1, jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM merchant_classification_rules WHERE user_id = ? AND normalized_merchant = '동시스토어'",
+            Integer.class, uB
+        ));
+        assertEquals(catShop, jdbcTemplate.queryForObject(
+            "SELECT category_id FROM merchant_classification_rules WHERE user_id = ? AND normalized_merchant = '동시스토어'",
+            UUID.class, uA
+        ));
+
+        // 2. Existing USER rule MUST NEVER be overwritten by AI/RULE
+        classificationService.learnFromUserUpdate(uA, "EXPENSE", "동시스토어 본점", "사용자 지정 제목", catLife);
+        var afterUser = classificationService.classifyAndResolve(uA, "EXPENSE", "동시스토어 판교점", "", "KAKAOBANK");
+        assertEquals(catLife, afterUser.categoryId());
+        assertEquals("USER", afterUser.categorySource());
+        assertEquals("사용자 지정 제목", afterUser.title());
+        assertEquals("USER", jdbcTemplate.queryForObject(
+            "SELECT source FROM merchant_classification_rules WHERE user_id = ? AND normalized_merchant = '동시스토어'",
+            String.class, uA
+        ));
+        // User B remains completely isolated
+        assertNotNull(catB);
+    }
+
+    @Test
+    void deduplicationAccountMatchingAndManualCrudRemainIntact() {
+        UUID u = authService.signup(new SignupRequest("UM", "um@example.com", "password123")).userId();
+        String tok = pairDevice(u, "PhoneM");
+        var acc = ledgerService.createAccount(u, new AccountUpsertRequest("카카오통장", "입출금 통장", 100000, "KAKAOBANK", "3333-**-1234"));
+        UUID foodCat = findCategoryId(u, "EXPENSE", "식비");
+
+        var req = new IngestTransactionRequest(
+            "evt-dup-1", "KAKAOBANK", "EXPENSE", 12000, LocalDate.of(2026, 12, 30), "식당가", "", "NORMAL", "1234"
+        );
+        var first = ingestService.ingestTransaction(tok, req);
+        var dup = ingestService.ingestTransaction(tok, req);
+        assertEquals("INGESTED", first.status());
+        assertEquals("DUPLICATE", dup.status());
+        assertTrue(dup.duplicate());
+        assertEquals(acc.id(), ledgerService.getTransaction(u, first.transactionId()).accountId());
+
+        // Manual create & update still work seamlessly
+        var manual = ledgerService.createTransaction(u, new TransactionCreateRequest(
+            "EXPENSE", 3000, LocalDate.of(2026, 12, 30), foodCat, acc.id(), null, null, "수동 지출", "", "MANUAL", null, null
+        ));
+        assertNotNull(manual.id());
+    }
+
+    @Test
+    void learningFailureInRequiresNewDoesNotRollBackTransactionUpdateOrPoisonSubsequentDbWork() {
+        UUID u = authService.signup(new SignupRequest("TXU", "txu@example.com", "password123")).userId();
+        UUID uOther = authService.signup(new SignupRequest("TXO", "txo@example.com", "password123")).userId();
+        var acc = ledgerService.createAccount(u, new AccountUpsertRequest("테스트통장", "입출금 통장", 50000, "KAKAOBANK", "1111"));
+        UUID foodCat = findCategoryId(u, "EXPENSE", "식비");
+        UUID lifeCat = findCategoryId(u, "EXPENSE", "생활용품");
+
+        var created = ledgerService.createTransaction(u, new TransactionCreateRequest(
+            "EXPENSE", 8000, LocalDate.of(2026, 12, 30), foodCat, acc.id(), null, null, "실패테스트가맹점", "", "MANUAL", null, null
+        ));
+
+        // Simulate a DB failure inside merchant_classification_rules (REQUIRES_NEW transaction)
+        jdbcTemplate.execute("ALTER TABLE merchant_classification_rules RENAME TO merchant_classification_rules_broken");
+        try {
+            var updated = ledgerService.updateTransaction(u, created.id(), new TransactionUpdateRequest(
+                null, null, null, lifeCat, null, null, null, "실패테스트가맹점 수정", null
+            ));
+            // Transaction update MUST succeed and commit cleanly despite learning failure!
+            assertEquals(lifeCat, updated.categoryId());
+            assertEquals("USER", updated.categorySource());
+            assertEquals("실패테스트가맹점 수정", updated.title());
+
+            // Subsequent DB work MUST succeed cleanly without aborted transaction state!
+            var followUp = ledgerService.createTransaction(u, new TransactionCreateRequest(
+                "EXPENSE", 1500, LocalDate.of(2026, 12, 30), foodCat, acc.id(), null, null, "후속거래", "", "MANUAL", null, null
+            ));
+            assertNotNull(followUp.id());
+        } finally {
+            jdbcTemplate.execute("ALTER TABLE merchant_classification_rules_broken RENAME TO merchant_classification_rules");
+        }
+
+        // Confirm persisted state after reload
+        var reloaded = ledgerService.getTransaction(u, created.id());
+        assertEquals(lifeCat, reloaded.categoryId());
+        assertEquals("USER", reloaded.categorySource());
+
+        // User isolation intact
+        assertEquals(0, jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM merchant_classification_rules WHERE user_id = ?", Integer.class, uOther
+        ));
+    }
+}
