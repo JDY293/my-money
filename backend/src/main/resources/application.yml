@@ -55,3 +55,13 @@ app:
   retention:
     enabled: ${RETENTION_CLEANUP_ENABLED:false}
     cron: ${RETENTION_CLEANUP_CRON:0 30 3 * * *}
+  ai:
+    provider: ${AI_PROVIDER:none}
+    timeout-ms: ${AI_TIMEOUT_MS:5000}
+  classification:
+    provider: ${CLASSIFICATION_PROVIDER:none}
+    ai-timeout-ms: ${CLASSIFICATION_AI_TIMEOUT_MS:5000}
+    ollama:
+      base-url: ${OLLAMA_BASE_URL:http://127.0.0.1:11434}
+      model: ${OLLAMA_MODEL:qwen2.5:3b}
+      keep-alive: ${OLLAMA_KEEP_ALIVE:5m}

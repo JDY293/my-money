@@ -7,6 +7,7 @@ import com.mymoney.auth.AuthDtos.SignupRequest;
 import com.mymoney.auth.AuthService;
 import com.mymoney.bank.BankDtos.ExternalTransactionDto;
 import com.mymoney.bank.BankSyncService;
+import com.mymoney.classification.MerchantClassificationService;
 import com.mymoney.common.ApiException;
 import com.mymoney.ledger.LedgerDtos.AccountUpsertRequest;
 import com.mymoney.ledger.LedgerDtos.BudgetUpsertRequest;
@@ -33,23 +34,40 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import javax.sql.DataSource;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 /**
- * 실제 로컬 Oracle Database 26ai Free (FREEPDB1 / MY_MONEY_APP) 통합 검증 테스트.
- * ORACLE_DB_PASSWORD 환경변수가 설정된 환경에서만 실행된다.
- * 테스트가 생성한 고유 테스트 사용자 데이터만 ON DELETE CASCADE로 정리한다.
+ * 격리된 비운영 Oracle 테스트 인스턴스 전용 통합 검증 테스트.
+ * 기본 {@code ./gradlew test}에서는 {@code @Tag("oracle-integration")}으로 자동 제외된다.
+ * 전용 {@code ./gradlew oracleIntegrationTest} 및 명시적 {@code ORACLE_ISOLATED_TEST_*} 환경변수 없이는 실행되지 않으며,
+ * localhost / 127.0.0.1 / FREEPDB1 / MY_MONEY_APP 설정은 fail-closed로 차단한다.
  */
+@Tag("oracle-integration")
 @SpringBootTest
-@ActiveProfiles({"local", "test"})
-@EnabledIfEnvironmentVariable(named = "ORACLE_DB_PASSWORD", matches = ".+")
+@ActiveProfiles("test")
 class OracleIntegrationTest {
+
+    @DynamicPropertySource
+    static void registerIsolatedOracleDataSource(DynamicPropertyRegistry registry) {
+        OracleTestIsolationGuard.IsolatedOracleConfig cfg = OracleTestIsolationGuard.validateFromEnv();
+        registry.add("spring.datasource.url", cfg::url);
+        registry.add("spring.datasource.username", cfg::username);
+        registry.add("spring.datasource.password", cfg::password);
+        registry.add("spring.datasource.driver-class-name", () -> "oracle.jdbc.OracleDriver");
+        registry.add("spring.flyway.enabled", () -> "true");
+        registry.add("spring.flyway.locations", () -> "classpath:db/migration/oracle");
+        registry.add("spring.flyway.clean-disabled", () -> "true");
+        registry.add("spring.flyway.validate-on-migrate", () -> "true");
+        registry.add("app.bank.mock-enabled", () -> "true");
+    }
 
     @Autowired JdbcTemplate jdbcTemplate;
     @Autowired DataSource dataSource;
@@ -59,14 +77,17 @@ class OracleIntegrationTest {
     @Autowired NotificationIngestService notificationIngestService;
     @Autowired PolicyService policyService;
     @Autowired RetentionCleanupService retentionCleanupService;
+    @Autowired MerchantClassificationService merchantClassificationService;
 
     @Test
     void fullOracleMigrationAndIntegrationFlow() throws Exception {
         // 1. Context & Flyway schema verification
         String currentUser = jdbcTemplate.queryForObject("SELECT USER FROM DUAL", String.class);
         String currentPdb = jdbcTemplate.queryForObject("SELECT SYS_CONTEXT('USERENV','CON_NAME') FROM DUAL", String.class);
-        assertEquals("MY_MONEY_APP", currentUser);
-        assertEquals("FREEPDB1", currentPdb);
+        String expectedUser = OracleTestIsolationGuard.validateFromEnv().username().toUpperCase(java.util.Locale.ROOT);
+        assertEquals(expectedUser, currentUser);
+        assertNotEquals("MY_MONEY_APP", currentUser);
+        assertNotEquals("FREEPDB1", currentPdb);
 
         Integer tableCount = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM USER_TABLES", Integer.class);
         assertNotNull(tableCount);
@@ -490,8 +511,10 @@ class OracleIntegrationTest {
     void notificationIdempotencyOnRealOracle() throws Exception {
         String currentUser = jdbcTemplate.queryForObject("SELECT USER FROM DUAL", String.class);
         String currentPdb = jdbcTemplate.queryForObject("SELECT SYS_CONTEXT('USERENV','CON_NAME') FROM DUAL", String.class);
-        assertEquals("MY_MONEY_APP", currentUser);
-        assertEquals("FREEPDB1", currentPdb);
+        String expectedUser = OracleTestIsolationGuard.validateFromEnv().username().toUpperCase(java.util.Locale.ROOT);
+        assertEquals(expectedUser, currentUser);
+        assertNotEquals("MY_MONEY_APP", currentUser);
+        assertNotEquals("FREEPDB1", currentPdb);
 
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String emailA = "ora-idem-a-" + suffix + "@mymoney.local";
@@ -771,6 +794,141 @@ class OracleIntegrationTest {
         } finally {
             jdbcTemplate.update("DELETE FROM email_verification_send_logs WHERE email = ?", nullLogEmail);
             if (cascadeUserId != null) authService.deleteUser(cascadeUserId, pw);
+            if (aId != null) authService.deleteUser(aId, pw);
+            if (bId != null) authService.deleteUser(bId, pw);
+        }
+    }
+
+    @Test
+    void v13MerchantClassificationRulesOnOracle() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String pw = "OracleV13Test!1";
+        UUID aId = null;
+        UUID bId = null;
+        UUID casId = null;
+
+        try {
+            // 1. Table exists
+            assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM USER_TABLES WHERE TABLE_NAME = 'MERCHANT_CLASSIFICATION_RULES'", Integer.class
+            ));
+
+            var userA = authService.signup(new SignupRequest("OraV13A", "ora-v13-a-" + suffix + "@example.com", pw));
+            var userB = authService.signup(new SignupRequest("OraV13B", "ora-v13-b-" + suffix + "@example.com", pw));
+            aId = userA.userId();
+            bId = userB.userId();
+            final UUID faId = aId;
+            final UUID fbId = bId;
+
+            UUID catA = jdbcTemplate.queryForObject(
+                "SELECT id FROM categories WHERE user_id = ? AND tx_type = 'EXPENSE' AND name = '식비'",
+                UUID.class, aId.toString()
+            );
+            UUID catB = jdbcTemplate.queryForObject(
+                "SELECT id FROM categories WHERE user_id = ? AND tx_type = 'EXPENSE' AND name = '쇼핑'",
+                UUID.class, bId.toString()
+            );
+            UUID tempCat = UUID.randomUUID();
+            jdbcTemplate.update(
+                "INSERT INTO categories (id, user_id, name, tx_type, color, is_default) VALUES (?, ?, '임시카테고리', 'EXPENSE', '#112233', 0)",
+                tempCat.toString(), aId.toString()
+            );
+
+            // 2-4. INSERT/SELECT USER, AI, RULE sources
+            jdbcTemplate.update(
+                "INSERT INTO merchant_classification_rules (id, user_id, tx_type, normalized_merchant, display_merchant, default_title, category_id, source, confidence) VALUES (?, ?, 'EXPENSE', 'm_user', 'm_user', 't_user', ?, 'USER', 100)",
+                UUID.randomUUID().toString(), aId.toString(), catA.toString()
+            );
+            jdbcTemplate.update(
+                "INSERT INTO merchant_classification_rules (id, user_id, tx_type, normalized_merchant, display_merchant, default_title, category_id, source, confidence) VALUES (?, ?, 'EXPENSE', 'm_ai', 'm_ai', 't_ai', ?, 'AI', 90)",
+                UUID.randomUUID().toString(), aId.toString(), catA.toString()
+            );
+            jdbcTemplate.update(
+                "INSERT INTO merchant_classification_rules (id, user_id, tx_type, normalized_merchant, display_merchant, default_title, category_id, source, confidence) VALUES (?, ?, 'EXPENSE', 'm_rule', 'm_rule', 't_rule', ?, 'RULE', 85)",
+                UUID.randomUUID().toString(), aId.toString(), catA.toString()
+            );
+            assertEquals(3, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM merchant_classification_rules WHERE user_id = ?", Integer.class, aId.toString()
+            ));
+
+            // 5. UNIQUE constraint violation
+            assertThrows(DuplicateKeyException.class, () -> jdbcTemplate.update(
+                "INSERT INTO merchant_classification_rules (id, user_id, tx_type, normalized_merchant, display_merchant, default_title, category_id, source, confidence) VALUES (?, ?, 'EXPENSE', 'm_user', 'm_user', 'dup', ?, 'USER', 100)",
+                UUID.randomUUID().toString(), faId.toString(), catA.toString()
+            ));
+
+            // 6. CHECK constraint violation (source & confidence)
+            assertThrows(Exception.class, () -> jdbcTemplate.update(
+                "INSERT INTO merchant_classification_rules (id, user_id, tx_type, normalized_merchant, display_merchant, default_title, category_id, source, confidence) VALUES (?, ?, 'EXPENSE', 'm_bad', 'm_bad', 'bad', ?, 'INVALID', 100)",
+                UUID.randomUUID().toString(), faId.toString(), catA.toString()
+            ));
+
+            // 7-8. Invalid user_id / category_id FK rejected
+            assertThrows(Exception.class, () -> jdbcTemplate.update(
+                "INSERT INTO merchant_classification_rules (id, user_id, tx_type, normalized_merchant, display_merchant, default_title, category_id, source, confidence) VALUES (?, ?, 'EXPENSE', 'm_fk1', 'm_fk1', 'fk', ?, 'USER', 100)",
+                UUID.randomUUID().toString(), UUID.randomUUID().toString(), catA.toString()
+            ));
+            assertThrows(Exception.class, () -> jdbcTemplate.update(
+                "INSERT INTO merchant_classification_rules (id, user_id, tx_type, normalized_merchant, display_merchant, default_title, category_id, source, confidence) VALUES (?, ?, 'EXPENSE', 'm_fk2', 'm_fk2', 'fk', ?, 'USER', 100)",
+                UUID.randomUUID().toString(), faId.toString(), UUID.randomUUID().toString()
+            ));
+
+            // 9. Category delete -> category_id SET NULL
+            UUID ruleWithTempCat = UUID.randomUUID();
+            jdbcTemplate.update(
+                "INSERT INTO merchant_classification_rules (id, user_id, tx_type, normalized_merchant, display_merchant, default_title, category_id, source, confidence) VALUES (?, ?, 'EXPENSE', 'm_setnull', 'm_setnull', 'sn', ?, 'USER', 100)",
+                ruleWithTempCat.toString(), aId.toString(), tempCat.toString()
+            );
+            jdbcTemplate.update("DELETE FROM categories WHERE id = ?", tempCat.toString());
+            assertNull(jdbcTemplate.queryForObject(
+                "SELECT category_id FROM merchant_classification_rules WHERE id = ?", String.class, ruleWithTempCat.toString()
+            ));
+
+            // 10. User delete -> CASCADE
+            var casUser = authService.signup(new SignupRequest("OraV13Cas", "ora-v13-cas-" + suffix + "@example.com", pw));
+            casId = casUser.userId();
+            UUID casCat = jdbcTemplate.queryForObject(
+                "SELECT id FROM categories WHERE user_id = ? AND tx_type = 'EXPENSE' AND name = '식비'",
+                UUID.class, casId.toString()
+            );
+            merchantClassificationService.learnFromUserUpdate(casId, "EXPENSE", "캐스케이드상점", "캐스케이드상점 결제", casCat);
+            assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM merchant_classification_rules WHERE user_id = ?", Integer.class, casId.toString()
+            ));
+            authService.deleteUser(casId, pw);
+            assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM merchant_classification_rules WHERE user_id = ?", Integer.class, casId.toString()
+            ));
+            casId = null;
+
+            // 11-12. Cross-user isolation & same merchant different users
+            merchantClassificationService.learnFromUserUpdate(bId, "EXPENSE", "m_user", "B결제", catB);
+            assertEquals(catA.toString(), jdbcTemplate.queryForObject(
+                "SELECT category_id FROM merchant_classification_rules WHERE user_id = ? AND normalized_merchant = 'm_user'",
+                String.class, aId.toString()
+            ));
+            assertEquals(catB.toString(), jdbcTemplate.queryForObject(
+                "SELECT category_id FROM merchant_classification_rules WHERE user_id = ? AND normalized_merchant = 'm_user'",
+                String.class, bId.toString()
+            ));
+
+            // 13. Concurrent learnFromUserUpdate for same merchant & user -> single row
+            var ready = new CountDownLatch(2);
+            var start = new CountDownLatch(1);
+            try (var pool = Executors.newFixedThreadPool(2)) {
+                Future<?> f1 = pool.submit(() -> { ready.countDown(); start.await(); merchantClassificationService.learnFromUserUpdate(faId, "EXPENSE", "동시상점 강남점", "동시상점 결제", catA); return null; });
+                Future<?> f2 = pool.submit(() -> { ready.countDown(); start.await(); merchantClassificationService.learnFromUserUpdate(faId, "EXPENSE", "동시상점 판교점", "동시상점 결제", catA); return null; });
+                ready.await();
+                start.countDown();
+                f1.get();
+                f2.get();
+            }
+            assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM merchant_classification_rules WHERE user_id = ? AND normalized_merchant = '동시상점'",
+                Integer.class, aId.toString()
+            ));
+        } finally {
+            if (casId != null) authService.deleteUser(casId, pw);
             if (aId != null) authService.deleteUser(aId, pw);
             if (bId != null) authService.deleteUser(bId, pw);
         }

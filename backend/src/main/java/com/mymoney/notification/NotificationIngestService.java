@@ -2,6 +2,7 @@ package com.mymoney.notification;
 
 import com.mymoney.bank.BankCatalog;
 import com.mymoney.bank.TransactionCategorizer;
+import com.mymoney.classification.MerchantClassificationService;
 import com.mymoney.common.ApiException;
 import com.mymoney.common.DbValues;
 import com.mymoney.config.JwtService;
@@ -56,15 +57,18 @@ public class NotificationIngestService {
     private final NamedParameterJdbcTemplate jdbc;
     private final DbValues dbValues;
     private final TransactionCategorizer categorizer;
+    private final MerchantClassificationService classificationService;
 
     public NotificationIngestService(
         NamedParameterJdbcTemplate jdbc,
         DbValues dbValues,
-        TransactionCategorizer categorizer
+        TransactionCategorizer categorizer,
+        MerchantClassificationService classificationService
     ) {
         this.jdbc = jdbc;
         this.dbValues = dbValues;
         this.categorizer = categorizer;
+        this.classificationService = classificationService;
     }
 
     @Transactional
@@ -655,13 +659,33 @@ public class NotificationIngestService {
 
         String counterparty = req.counterparty() == null ? "" : req.counterparty().trim();
         String memo = req.memo() == null ? "" : req.memo().trim();
-        TransactionCategorizer.Classification cls = categorizer.classify(txType, counterparty, memo);
-        UUID categoryId = resolveCategoryId(userId, txType, cls.categoryName());
+
+        UUID categoryId;
+        String categorySource;
+        int categoryConfidence;
+        boolean clsNeedsReview;
+        String title;
+        try {
+            MerchantClassificationService.ClassificationDecision decision =
+                classificationService.classifyAndResolve(userId, txType, counterparty, memo, bankCode);
+            categoryId = decision.categoryId();
+            categorySource = decision.categorySource();
+            categoryConfidence = decision.confidence();
+            clsNeedsReview = decision.needsReview();
+            title = decision.title();
+        } catch (Exception ex) {
+            TransactionCategorizer.Classification cls = categorizer.classify(txType, counterparty, memo);
+            categoryId = resolveCategoryId(userId, txType, cls.categoryName());
+            categorySource = "AUTO";
+            categoryConfidence = cls.confidence();
+            clsNeedsReview = cls.needsReview();
+            title = counterparty.isEmpty() ? bankCode + " 알림 거래" : counterparty;
+        }
+
         UUID accountId = resolveMatchedAccountId(userId, bankCode, req.maskedAccountNumber());
         String defaultPaymentMethod = DEFAULT_PAYMENT_METHOD;
         String defaultPaymentMethodName = BUILT_IN_PAYMENT_METHOD_LABELS.get(DEFAULT_PAYMENT_METHOD);
         UUID txId = UUID.randomUUID();
-        String title = counterparty.isEmpty() ? bankCode + " 알림 거래" : counterparty;
 
         try {
             jdbc.update(
@@ -674,7 +698,7 @@ public class NotificationIngestService {
                 ) VALUES (
                     :id, :uid, :txType, :amount, :txDate, :catId, :accId,
                     :title, :memo, 'ANDROID_NOTIFICATION', :extId,
-                    :txStatus, 'AUTO', :confidence, :counterparty,
+                    :txStatus, :catSource, :confidence, :counterparty,
                     :paymentMethod, :paymentMethodName
                 )
                 """,
@@ -690,7 +714,8 @@ public class NotificationIngestService {
                     .addValue("memo", memo)
                     .addValue("extId", eventId)
                     .addValue("txStatus", txStatus)
-                    .addValue("confidence", cls.confidence())
+                    .addValue("catSource", categorySource)
+                    .addValue("confidence", categoryConfidence)
                     .addValue("counterparty", counterparty.isEmpty() ? null : counterparty)
                     .addValue("paymentMethod", defaultPaymentMethod)
                     .addValue("paymentMethodName", defaultPaymentMethodName)
@@ -705,8 +730,8 @@ public class NotificationIngestService {
             throw ex;
         }
 
-        boolean needsReview = cls.needsReview() || !"NORMAL".equals(txStatus);
-        return new IngestTransactionResponse("INGESTED", txId, false, needsReview, cls.confidence());
+        boolean needsReview = clsNeedsReview || !"NORMAL".equals(txStatus);
+        return new IngestTransactionResponse("INGESTED", txId, false, needsReview, categoryConfidence);
     }
 
     private UUID findExistingNotificationTxId(UUID userId, String eventId) {

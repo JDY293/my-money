@@ -1,6 +1,7 @@
 package com.mymoney.ledger;
 
 import com.mymoney.bank.BankCatalog;
+import com.mymoney.classification.MerchantClassificationService;
 import com.mymoney.common.ApiException;
 import com.mymoney.common.DbValues;
 import com.mymoney.config.AppProperties;
@@ -13,6 +14,8 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.*;
 import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -21,14 +24,22 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class LedgerService {
+    private static final Logger log = LoggerFactory.getLogger(LedgerService.class);
     private final NamedParameterJdbcTemplate jdbc;
     private final AppProperties properties;
     private final DbValues dbValues;
+    private final MerchantClassificationService classificationService;
 
-    public LedgerService(NamedParameterJdbcTemplate jdbc, AppProperties properties, DbValues dbValues) {
+    public LedgerService(
+        NamedParameterJdbcTemplate jdbc,
+        AppProperties properties,
+        DbValues dbValues,
+        MerchantClassificationService classificationService
+    ) {
         this.jdbc = jdbc;
         this.properties = properties;
         this.dbValues = dbValues;
+        this.classificationService = classificationService;
     }
 
     // ---- Accounts ----
@@ -348,6 +359,7 @@ public class LedgerService {
         boolean categoryChanged = req.categoryId() != null && !req.categoryId().equals(existing.categoryId());
         String nextCatSource = categoryChanged ? "USER" : existing.categorySource();
         int nextCatConfidence = categoryChanged ? 100 : existing.categoryConfidence();
+        String nextTitle = req.title() != null ? req.title().trim() : existing.title();
 
         // Strictly preserves source_type, external_tx_id, import_hash!
         // User category edits mark category_source = 'USER' so future syncs never overwrite them.
@@ -370,13 +382,31 @@ public class LedgerService {
                 .addValue("accountId", dbValues.idParam(nextAcc))
                 .addValue("fromAccountId", dbValues.idParam(nextFrom))
                 .addValue("toAccountId", dbValues.idParam(nextTo))
-                .addValue("title", req.title() != null ? req.title().trim() : existing.title())
+                .addValue("title", nextTitle)
                 .addValue("memo", req.memo() != null ? req.memo().trim() : existing.memo())
                 .addValue("catSource", nextCatSource)
                 .addValue("catConf", nextCatConfidence)
                 .addValue("id", dbValues.idParam(id))
                 .addValue("uid", dbValues.idParam(userId))
         );
+
+        // Learn USER-priority merchant rule when user edits category on INCOME/EXPENSE
+        if (categoryChanged && nextCat != null && ("INCOME".equals(nextType) || "EXPENSE".equals(nextType))) {
+            try {
+                List<String> cpRows = jdbc.queryForList(
+                    "SELECT counterparty_name FROM transactions WHERE id = :id AND user_id = :uid",
+                    Map.of("id", dbValues.idParam(id), "uid", dbValues.idParam(userId)),
+                    String.class
+                );
+                String cp = (!cpRows.isEmpty() && cpRows.get(0) != null && !cpRows.get(0).isBlank())
+                    ? cpRows.get(0)
+                    : nextTitle;
+                classificationService.learnFromUserUpdate(userId, nextType, cp, nextTitle, nextCat);
+            } catch (Exception ex) {
+                // Learning runs in REQUIRES_NEW so failures never abort or roll back the transaction edit.
+                log.warn("Merchant rule learning failed after transaction update txId={} error={}", id, ex.getClass().getSimpleName());
+            }
+        }
         return getTransaction(userId, id);
     }
 

@@ -82,6 +82,16 @@ class NotificationIngestTest {
                 is_default BOOLEAN NOT NULL DEFAULT FALSE,
                 created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
             );
+            CREATE TABLE merchant_classification_rules (
+                id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                tx_type VARCHAR(16) NOT NULL, normalized_merchant VARCHAR(200) NOT NULL,
+                display_merchant VARCHAR(200) NOT NULL, default_title VARCHAR(200) NOT NULL,
+                category_id UUID REFERENCES categories(id) ON DELETE SET NULL,
+                source VARCHAR(24) NOT NULL, confidence INT NOT NULL DEFAULT 100,
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                CONSTRAINT uk_merchant_class_user_type_key UNIQUE (user_id, tx_type, normalized_merchant)
+            );
             CREATE TABLE bank_connections (
                 id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 provider_code VARCHAR(64) NOT NULL, bank_code VARCHAR(32) NOT NULL, bank_name VARCHAR(64) NOT NULL,
