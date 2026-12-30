@@ -66,6 +66,7 @@ class OracleIntegrationTest {
         registry.add("spring.flyway.locations", () -> "classpath:db/migration/oracle");
         registry.add("spring.flyway.clean-disabled", () -> "true");
         registry.add("spring.flyway.validate-on-migrate", () -> "true");
+        registry.add("app.bank.mock-enabled", () -> "true");
     }
 
     @Autowired JdbcTemplate jdbcTemplate;
