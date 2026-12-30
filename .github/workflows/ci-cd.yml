@@ -136,22 +136,17 @@ jobs:
       - name: Verify Isolated Oracle PDB, Listener, and Test User Readiness
         run: |
           for i in $(seq 1 12); do
-            OUT="$(docker exec -i -e TEST_PDB="$ORACLE_TEST_PDB" -e TEST_USER="$ORACLE_TEST_USERNAME" -e TEST_PW="$ORACLE_ISOLATED_TEST_PASSWORD" "$ORACLE_CONTAINER_NAME" bash -c '
-              sqlplus -S /nolog <<SQL
-              WHENEVER SQLERROR EXIT FAILURE
-              SET HEADING OFF FEEDBACK OFF PAGESIZE 0
-              CONNECT ${TEST_USER}/"${TEST_PW}"@//$(hostname):1521/${TEST_PDB}
-              SELECT USER || '|' || SYS_CONTEXT('\''USERENV'\'','\''CON_NAME'\'') || '|' || COUNT(*)
-              FROM SESSION_PRIVS
-              WHERE PRIVILEGE = '\''CREATE TABLE'\'';
-              EXIT;
-              SQL
-            ' 2>/dev/null || true)"
-            if echo "$OUT" | grep -q "^${ORACLE_TEST_USERNAME}|${ORACLE_TEST_PDB}|1$"; then
+            RC=0
+            OUT="$(docker exec -e TEST_PDB="$ORACLE_TEST_PDB" -e TEST_USER="$ORACLE_TEST_USERNAME" -e TEST_PW="$ORACLE_ISOLATED_TEST_PASSWORD" "$ORACLE_CONTAINER_NAME" bash -c '
+              set -o pipefail
+              printf "WHENEVER SQLERROR EXIT FAILURE\nSET HEADING OFF FEEDBACK OFF PAGESIZE 0 TRIMSPOOL ON\nCONNECT %s/\"%s\"@//%s:1521/%s\nSELECT USER || '\''|'\'' || SYS_CONTEXT('\''USERENV'\'','\''CON_NAME'\'') || '\''|'\'' || COUNT(*) FROM SESSION_PRIVS WHERE PRIVILEGE = '\''CREATE TABLE'\'';\nEXIT;\n" "$TEST_USER" "$TEST_PW" "$(hostname)" "$TEST_PDB" | sqlplus -S /nolog
+            ' 2>&1)" || RC=$?
+            if [ "$RC" -eq 0 ] && printf '%s\n' "$OUT" | tr -d ' \t\r' | grep -Fxq "${ORACLE_TEST_USERNAME}|${ORACLE_TEST_PDB}|1"; then
               echo "Verified isolated PDB ($ORACLE_TEST_PDB), listener, unlocked user ($ORACLE_TEST_USERNAME), and CREATE TABLE privilege (attempt $i)."
               exit 0
             fi
-            echo "Waiting for PDB $ORACLE_TEST_PDB and user $ORACLE_TEST_USERNAME readiness (attempt $i/12)..."
+            REASON="$(printf '%s\n' "$OUT" | grep -oE '(ORA|TNS|SP2)-[0-9]+' | head -n 1 || true)"
+            echo "Waiting for PDB $ORACLE_TEST_PDB and user $ORACLE_TEST_USERNAME readiness (attempt $i/12, rc=$RC, code=${REASON:-NONE})..."
             sleep 5
           done
           echo "ERROR: Isolated PDB $ORACLE_TEST_PDB / user $ORACLE_TEST_USERNAME did not become ready in time." >&2
