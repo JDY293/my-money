@@ -16,11 +16,6 @@ import { services } from '../../services';
 import type { Category, DashboardSummary, SavingsGoal } from '../../types/domain';
 import { formatKRW, formatSignedKRW } from '../../utils/format';
 
-const calcExpectedUsageRate = (expense: number, income: number): number => {
-  if (income <= 0) return 0;
-  return Math.round((expense * 100) / income);
-};
-
 const calcGoalRate = (current: number, target: number): number => {
   if (target <= 0) return 0;
   return Math.max(0, Math.min(100, Math.round((current * 100) / target)));
@@ -164,36 +159,40 @@ export const DashboardPage: React.FC = () => {
         </Card>
       </div>
 
-      {/* 3계층: 월간 예상 사용률 & 개별 저축 목표 */}
+      {/* 3계층: 예산 사용률 & 개별 저축 목표 */}
       <div className="grid-12">
         <Card className="col-span-6">
-          {(() => {
-            const expectedUsageRate = calcExpectedUsageRate(data.monthExpense, data.monthIncome);
-            return (
-              <>
-                <div className="card-header">
-                  <h2 className="card-title">월간 예상 사용률</h2>
-                  <Badge variant={expectedUsageRate > 100 ? 'danger' : 'success'}>
-                    {expectedUsageRate}%
-                  </Badge>
-                </div>
-                <div className="stack-sm">
-                  <ProgressBar value={Math.min(100, expectedUsageRate)} danger={expectedUsageRate > 100} />
-                  <div className="row-between" style={{ fontSize: 13 }}>
-                    <span className="text-muted tabular-nums">
-                      지출 {formatKRW(data.monthExpense)} / 수입 {formatKRW(data.monthIncome)}
-                    </span>
-                    <span className={`font-semibold tabular-nums ${data.monthIncome - data.monthExpense < 0 ? 'text-expense' : ''}`}>
-                      잔여 {formatKRW(data.monthIncome - data.monthExpense)}
-                    </span>
-                  </div>
-                  <div style={{ textAlign: 'right' }}>
-                    <Link to="/budgets" className="btn-link">예산 설정</Link>
-                  </div>
-                </div>
-              </>
-            );
-          })()}
+          <div className="card-header">
+            <h2 className="card-title">월간 예산 사용률</h2>
+            {data.budget ? (
+              <Badge variant={data.budget.usageRate > 100 ? 'danger' : 'success'}>
+                {data.budget.usageRate}%
+              </Badge>
+            ) : (
+              <Badge variant="neutral">미설정</Badge>
+            )}
+          </div>
+          {data.budget ? (
+            <div className="stack-sm">
+              <ProgressBar value={data.budget.usageRate} danger={data.budget.usageRate > 100} />
+              <div className="row-between" style={{ fontSize: 13 }}>
+                <span className="text-muted tabular-nums">
+                  지출 {formatKRW(data.budget.spent)} / 예산 {formatKRW(data.budget.amount)}
+                </span>
+                <span className={`font-semibold tabular-nums ${data.budget.remaining < 0 ? 'text-expense' : ''}`}>
+                  남음 {formatKRW(data.budget.remaining)}
+                </span>
+              </div>
+              <div style={{ textAlign: 'right' }}>
+                <Link to="/budgets" className="btn-link">예산 설정</Link>
+              </div>
+            </div>
+          ) : (
+            <div className="row-between">
+              <span className="text-muted" style={{ fontSize: 13 }}>이번 달 예산이 설정되지 않았습니다.</span>
+              <Link to="/budgets" className="btn btn-secondary btn-sm">예산 설정</Link>
+            </div>
+          )}
         </Card>
 
         <Card className="col-span-6">

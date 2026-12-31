@@ -40,7 +40,7 @@ describe('SavingsPage net worth auto-sync', () => {
   });
 });
 
-describe('Dashboard expected usage rate and individual savings goals', () => {
+describe('Dashboard budget usage rate and individual savings goals', () => {
   const baseDashboard = {
     yearMonth: '2026-12',
     totalNetWorth: 5000000,
@@ -48,7 +48,15 @@ describe('Dashboard expected usage rate and individual savings goals', () => {
     monthIncome: 3000000,
     monthExpense: 1200000,
     monthNet: 1800000,
-    budget: null,
+    budget: {
+      id: 'b1',
+      yearMonth: '2026-12',
+      categoryId: null,
+      amount: 1000000,
+      spent: 400000,
+      remaining: 600000,
+      usageRate: 40,
+    },
     savingsTotalTarget: 1000000,
     savingsTotalCurrent: 5000000,
     savingsRate: 100,
@@ -59,7 +67,7 @@ describe('Dashboard expected usage rate and individual savings goals', () => {
     bankSummary: { totalSupported: 3, connectedCount: 0, issueCount: 0, lastSyncedAt: null, isMockMode: false },
   };
 
-  it('shows 40% expected usage rate and individual goals synced to totalNetWorth without aggregate savings rate', async () => {
+  it('restores monthly budget usage rate and keeps individual goals synced to totalNetWorth', async () => {
     vi.spyOn(services.dashboard, 'getDashboard').mockResolvedValue({
       ...baseDashboard,
       totalNetWorth: 190000,
@@ -82,9 +90,10 @@ describe('Dashboard expected usage rate and individual savings goals', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('월간 예상 사용률')).toBeInTheDocument();
+      expect(screen.getByText('월간 예산 사용률')).toBeInTheDocument();
     });
     expect(screen.getByText('40%')).toBeInTheDocument();
+    expect(screen.getByText(/남음 ₩600,000/)).toBeInTheDocument();
     expect(screen.getByText('장기 저축')).toBeInTheDocument();
     expect(screen.getByText('19%')).toBeInTheDocument(); // 190,000 / 1,000,000 even when DB currentAmount is 0
     expect(screen.getByText('비상금')).toBeInTheDocument();
@@ -92,6 +101,7 @@ describe('Dashboard expected usage rate and individual savings goals', () => {
     expect(screen.getByText('목표0원')).toBeInTheDocument();
     expect(screen.getByText('0%')).toBeInTheDocument(); // targetAmount <= 0 safe guard
     expect(screen.getAllByText(/₩190,000/).length).toBeGreaterThanOrEqual(3);
+    expect(screen.queryByText('월간 예상 사용률')).not.toBeInTheDocument();
     expect(screen.queryByText('저축 목표 진행률')).not.toBeInTheDocument();
   });
 
@@ -120,12 +130,10 @@ describe('Dashboard expected usage rate and individual savings goals', () => {
     expect(screen.getByText(/저장된 수동 적립액: ₩0/)).toBeInTheDocument();
   });
 
-  it('allows expected usage rate > 100% (120%) and shows empty state when no goals exist', async () => {
+  it('shows unset budget state when budget is null and empty state when no goals exist', async () => {
     vi.spyOn(services.dashboard, 'getDashboard').mockResolvedValue({
       ...baseDashboard,
-      monthIncome: 3000000,
-      monthExpense: 3600000,
-      monthNet: -600000,
+      budget: null,
     });
     vi.spyOn(services.categories, 'list').mockResolvedValue([]);
     vi.spyOn(services.savings, 'list').mockResolvedValue([]);
@@ -139,8 +147,9 @@ describe('Dashboard expected usage rate and individual savings goals', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('120%')).toBeInTheDocument();
+      expect(screen.getByText('이번 달 예산이 설정되지 않았습니다.')).toBeInTheDocument();
     });
+    expect(screen.getByText('미설정')).toBeInTheDocument();
     expect(screen.getByText('등록된 저축 목표가 없습니다.')).toBeInTheDocument();
   });
 });
