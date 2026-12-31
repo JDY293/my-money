@@ -249,4 +249,35 @@ class BudgetAndSavingsTest {
         assertEquals(250_000, dash3.savingsTotalCurrent());
         assertEquals(63, dash3.savingsRate()); // 250,000 / 400,000 = 62.5% -> 63%
     }
+
+    @Test
+    void expectedUsageRateAndDashboardInternalTransferExclusion() {
+        // Formula checks
+        assertEquals(40, LedgerService.computeExpectedUsageRate(1_200_000, 3_000_000));
+        assertEquals(120, LedgerService.computeExpectedUsageRate(3_600_000, 3_000_000));
+        assertEquals(0, LedgerService.computeExpectedUsageRate(500_000, 0));
+        assertEquals(0, LedgerService.computeExpectedUsageRate(0, 0));
+
+        // End-to-end Dashboard excludes 1:1 internal transfer pair from BOTH monthIncome and monthExpense
+        UUID u = authService.signup(new SignupRequest("EXP", "exp@example.com", "password123")).userId();
+        var accA = ledger.createAccount(u, new AccountUpsertRequest("카카오", "입출금 통장", 1_000_000, "KAKAOBANK", "1111"));
+        var accB = ledger.createAccount(u, new AccountUpsertRequest("우리", "입출금 통장", 500_000, "WOORI", "2222"));
+        LocalDate d = LocalDate.of(2026, 12, 31);
+        String ym = "2026-12";
+
+        // External income 3,000,000 + External expense 1,200,000
+        ledger.createTransaction(u, new TransactionCreateRequest("INCOME", 3_000_000, d, null, accA.id(), null, null, "급여", "", "MANUAL", null, null));
+        ledger.createTransaction(u, new TransactionCreateRequest("EXPENSE", 1_200_000, d, null, accA.id(), null, null, "생활비", "", "MANUAL", null, null));
+        // Internal transfer pair 500,000 (excluded from BOTH monthIncome and monthExpense)
+        ledger.createTransaction(u, new TransactionCreateRequest("EXPENSE", 500_000, d, null, accA.id(), null, null, "계좌이체 출금", "", "MANUAL", null, null));
+        ledger.createTransaction(u, new TransactionCreateRequest("INCOME", 500_000, d, null, accB.id(), null, null, "계좌이체 입금", "", "MANUAL", null, null));
+        // Canceled expense (excluded)
+        var canceled = ledger.createTransaction(u, new TransactionCreateRequest("EXPENSE", 200_000, d, null, accA.id(), null, null, "취소거래", "", "MANUAL", null, null));
+        jdbc.update("UPDATE transactions SET tx_status = 'CANCELED' WHERE id = ?", canceled.id());
+
+        var dash = ledger.getDashboard(u, ym);
+        assertEquals(3_000_000, dash.monthIncome());
+        assertEquals(1_200_000, dash.monthExpense());
+        assertEquals(40, LedgerService.computeExpectedUsageRate(dash.monthExpense(), dash.monthIncome()));
+    }
 }

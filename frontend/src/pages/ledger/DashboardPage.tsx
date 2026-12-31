@@ -13,14 +13,25 @@ import {
 } from '../../components/ui';
 import { useApp } from '../../context/AppContext';
 import { services } from '../../services';
-import type { Category, DashboardSummary } from '../../types/domain';
+import type { Category, DashboardSummary, SavingsGoal } from '../../types/domain';
 import { formatKRW, formatSignedKRW } from '../../utils/format';
+
+const calcExpectedUsageRate = (expense: number, income: number): number => {
+  if (income <= 0) return 0;
+  return Math.round((expense * 100) / income);
+};
+
+const calcGoalRate = (current: number, target: number): number => {
+  if (target <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round((current * 100) / target)));
+};
 
 export const DashboardPage: React.FC = () => {
   const { yearMonth, dataVersion } = useApp();
   const navigate = useNavigate();
   const [data, setData] = useState<DashboardSummary | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -28,12 +39,14 @@ export const DashboardPage: React.FC = () => {
     setLoading(true);
     setError('');
     try {
-      const [summary, cats] = await Promise.all([
+      const [summary, cats, goals] = await Promise.all([
         services.dashboard.getDashboard(yearMonth),
         services.categories.list(),
+        services.savings.list(),
       ]);
       setData(summary);
       setCategories(cats);
+      setSavingsGoals(goals);
     } catch (err) {
       setError(err instanceof Error ? err.message : '대시보드 데이터를 불러오지 못했습니다.');
     } finally {
@@ -151,56 +164,64 @@ export const DashboardPage: React.FC = () => {
         </Card>
       </div>
 
-      {/* 3계층: 예산 사용률 & 저축 목표 진행률 */}
+      {/* 3계층: 월간 예상 사용률 & 개별 저축 목표 */}
       <div className="grid-12">
         <Card className="col-span-6">
-          <div className="card-header">
-            <h2 className="card-title">월간 예산 사용률</h2>
-            {data.budget ? (
-              <Badge variant={data.budget.usageRate > 100 ? 'danger' : 'success'}>
-                {data.budget.usageRate}%
-              </Badge>
-            ) : (
-              <Badge variant="neutral">미설정</Badge>
-            )}
-          </div>
-          {data.budget ? (
-            <div className="stack-sm">
-              <ProgressBar value={data.budget.usageRate} danger={data.budget.usageRate > 100} />
-              <div className="row-between" style={{ fontSize: 13 }}>
-                <span className="text-muted tabular-nums">
-                  지출 {formatKRW(data.budget.spent)} / 예산 {formatKRW(data.budget.amount)}
-                </span>
-                <span className={`font-semibold tabular-nums ${data.budget.remaining < 0 ? 'text-expense' : ''}`}>
-                  남음 {formatKRW(data.budget.remaining)}
-                </span>
-              </div>
-              <div style={{ textAlign: 'right' }}>
-                <Link to="/budgets" className="btn-link">예산 설정</Link>
-              </div>
-            </div>
-          ) : (
-            <div className="row-between">
-              <span className="text-muted" style={{ fontSize: 13 }}>이번 달 예산이 설정되지 않았습니다.</span>
-              <Link to="/budgets" className="btn btn-secondary btn-sm">예산 설정</Link>
-            </div>
-          )}
+          {(() => {
+            const expectedUsageRate = calcExpectedUsageRate(data.monthExpense, data.monthIncome);
+            return (
+              <>
+                <div className="card-header">
+                  <h2 className="card-title">월간 예상 사용률</h2>
+                  <Badge variant={expectedUsageRate > 100 ? 'danger' : 'success'}>
+                    {expectedUsageRate}%
+                  </Badge>
+                </div>
+                <div className="stack-sm">
+                  <ProgressBar value={Math.min(100, expectedUsageRate)} danger={expectedUsageRate > 100} />
+                  <div className="row-between" style={{ fontSize: 13 }}>
+                    <span className="text-muted tabular-nums">
+                      지출 {formatKRW(data.monthExpense)} / 수입 {formatKRW(data.monthIncome)}
+                    </span>
+                    <span className={`font-semibold tabular-nums ${data.monthIncome - data.monthExpense < 0 ? 'text-expense' : ''}`}>
+                      잔여 {formatKRW(data.monthIncome - data.monthExpense)}
+                    </span>
+                  </div>
+                  <div style={{ textAlign: 'right' }}>
+                    <Link to="/budgets" className="btn-link">예산 설정</Link>
+                  </div>
+                </div>
+              </>
+            );
+          })()}
         </Card>
 
         <Card className="col-span-6">
           <div className="card-header">
-            <h2 className="card-title">저축 목표 진행률</h2>
-            <Badge variant="success">{data.savingsRate}%</Badge>
+            <h2 className="card-title">저축 목표</h2>
+            <Link to="/savings" className="btn-link">목표 관리</Link>
           </div>
-          <div className="stack-sm">
-            <ProgressBar value={data.savingsRate} />
-            <div className="row-between" style={{ fontSize: 13 }}>
-              <span className="text-muted tabular-nums">
-                {formatKRW(data.savingsTotalCurrent)} / {formatKRW(data.savingsTotalTarget)}
-              </span>
-              <Link to="/savings" className="btn-link">목표 관리</Link>
+          {savingsGoals.length === 0 ? (
+            <EmptyState title="등록된 저축 목표가 없습니다." />
+          ) : (
+            <div className="stack-sm">
+              {savingsGoals.map((goal) => {
+                const rate = calcGoalRate(goal.currentAmount, goal.targetAmount);
+                return (
+                  <div key={goal.id} className="stack-sm" style={{ gap: 6 }}>
+                    <div className="row-between" style={{ fontSize: 13 }}>
+                      <strong style={{ fontSize: 14 }}>{goal.name}</strong>
+                      <Badge variant={rate >= 100 ? 'success' : 'info'}>{rate}%</Badge>
+                    </div>
+                    <ProgressBar value={rate} />
+                    <div className="text-muted tabular-nums" style={{ fontSize: 12 }}>
+                      {formatKRW(goal.currentAmount)} / {formatKRW(goal.targetAmount)}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-          </div>
+          )}
         </Card>
       </div>
 

@@ -56,8 +56,8 @@ describe('MY-MONEY Phase 1 Frontend', () => {
     renderWithApp(<DashboardPage />, '/dashboard');
     expect(await screen.findByText(/개발 환경 Mock 데이터/)).toBeInTheDocument();
     expect(screen.getByText(/총 순자산/)).toBeInTheDocument();
-    expect(screen.getByText('월간 예산 사용률')).toBeInTheDocument();
-    expect(screen.getByText('저축 목표 진행률')).toBeInTheDocument();
+    expect(screen.getByText('월간 예상 사용률')).toBeInTheDocument();
+    expect(screen.getByText('저축 목표')).toBeInTheDocument();
   });
 
   it('preserves sourceType and importHash when updating an imported transaction', async () => {

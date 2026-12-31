@@ -838,20 +838,20 @@ public class LedgerService {
         return new BudgetDto(DbValues.toUuid(rows.get(0).get("id")), yearMonth, null, amount, spent, amount - spent, rate);
     }
 
+    record InternalTransferPairIds(Set<UUID> expenseIds, Set<UUID> incomeIds) {}
+
     /**
-     * Conservatively identifies EXPENSE transactions that are unambiguous 1-to-1 internal
-     * transfers between two different active accounts owned by the same user
-     * (same date, exact same amount, unique pair, and not an explicit card payment).
-     * Never modifies stored transaction rows.
-     * Ambiguous/unlinked/card/external transfers are intentionally NOT excluded.
+     * Conservatively identifies unambiguous 1-to-1 internal transfers between two different
+     * active accounts owned by the same user (same date, exact same amount, unique pair,
+     * and not an explicit card payment). Never modifies stored transaction rows.
      */
-    static Set<UUID> findInternalTransferExpenseIds(
+    static InternalTransferPairIds findInternalTransferPairIds(
         List<TransactionDto> monthTxs,
         Set<UUID> superseded,
         Set<UUID> activeAccountIds
     ) {
         if (activeAccountIds == null || activeAccountIds.size() < 2) {
-            return Set.of();
+            return new InternalTransferPairIds(Set.of(), Set.of());
         }
         Map<String, List<TransactionDto>> incomeByKey = new HashMap<>();
         Map<String, List<TransactionDto>> expenseByKey = new HashMap<>();
@@ -866,9 +866,10 @@ public class LedgerService {
             }
         }
         if (incomeByKey.isEmpty() || expenseByKey.isEmpty()) {
-            return Set.of();
+            return new InternalTransferPairIds(Set.of(), Set.of());
         }
         Set<UUID> excludedExpenseIds = new HashSet<>();
+        Set<UUID> excludedIncomeIds = new HashSet<>();
         for (Map.Entry<String, List<TransactionDto>> entry : expenseByKey.entrySet()) {
             List<TransactionDto> expenses = entry.getValue();
             List<TransactionDto> incomes = incomeByKey.get(entry.getKey());
@@ -881,8 +882,27 @@ public class LedgerService {
             if (exp.accountId().equals(inc.accountId())) continue;
             if (looksLikeExternalCardExpense(exp)) continue;
             excludedExpenseIds.add(exp.id());
+            excludedIncomeIds.add(inc.id());
         }
-        return excludedExpenseIds;
+        return new InternalTransferPairIds(excludedExpenseIds, excludedIncomeIds);
+    }
+
+    static Set<UUID> findInternalTransferExpenseIds(
+        List<TransactionDto> monthTxs,
+        Set<UUID> superseded,
+        Set<UUID> activeAccountIds
+    ) {
+        return findInternalTransferPairIds(monthTxs, superseded, activeAccountIds).expenseIds();
+    }
+
+    /**
+     * Monthly expected usage rate = monthExpense / monthIncome * 100.
+     * - Returns 0 when income <= 0 (safe division guard).
+     * - Allows values > 100 when expense exceeds income.
+     */
+    static int computeExpectedUsageRate(long expense, long income) {
+        if (income <= 0) return 0;
+        return (int) Math.round((expense * 100.0) / income);
     }
 
     private static boolean looksLikeExternalCardExpense(TransactionDto tx) {
@@ -1159,10 +1179,25 @@ public class LedgerService {
     public DashboardSummaryDto getDashboard(UUID userId, String yearMonth) {
         List<AccountDto> accounts = listAccounts(userId);
         long totalBal = accounts.stream().filter(AccountDto::isActive).mapToLong(AccountDto::balance).sum();
+        Set<UUID> activeAccountIds = accounts.stream()
+            .filter(AccountDto::isActive)
+            .map(AccountDto::id)
+            .collect(Collectors.toSet());
         Set<UUID> superseded = loadSupersededTxIds(userId);
         List<TransactionDto> monthTxs = listTransactions(userId, yearMonth, null, null, null, null, null, null);
-        long income = monthTxs.stream().filter(t -> isEffectiveTx(t, superseded) && "INCOME".equals(t.txType())).mapToLong(TransactionDto::amount).sum();
-        long expense = monthTxs.stream().filter(t -> isEffectiveTx(t, superseded) && "EXPENSE".equals(t.txType())).mapToLong(TransactionDto::amount).sum();
+        InternalTransferPairIds internalPairs = findInternalTransferPairIds(monthTxs, superseded, activeAccountIds);
+        long income = monthTxs.stream()
+            .filter(t -> isEffectiveTx(t, superseded)
+                && "INCOME".equals(t.txType())
+                && !internalPairs.incomeIds().contains(t.id()))
+            .mapToLong(TransactionDto::amount)
+            .sum();
+        long expense = monthTxs.stream()
+            .filter(t -> isEffectiveTx(t, superseded)
+                && "EXPENSE".equals(t.txType())
+                && !internalPairs.expenseIds().contains(t.id()))
+            .mapToLong(TransactionDto::amount)
+            .sum();
         List<SavingsGoalDto> goals = listSavingsGoals(userId);
         long savTarget = goals.stream().mapToLong(SavingsGoalDto::targetAmount).sum();
         // Auto-sync savings current amount with dashboard total net worth (sum of active accounts).

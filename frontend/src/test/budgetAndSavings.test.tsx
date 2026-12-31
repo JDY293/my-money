@@ -1,9 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { AppProvider } from '../context/AppContext';
+import { DashboardPage } from '../pages/ledger/DashboardPage';
 import { SavingsPage } from '../pages/ledger/SavingsPage';
 import { services } from '../services';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('SavingsPage net worth auto-sync', () => {
   it('syncs current amount with active accounts sum, caps rate at 100%, and preserves manual amount', async () => {
@@ -32,5 +37,76 @@ describe('SavingsPage net worth auto-sync', () => {
     expect(screen.getAllByText(/₩500,000/).length).toBeGreaterThanOrEqual(1);
     // Stored manual amount preserved and displayed separately
     expect(screen.getByText(/저장된 수동 적립액: ₩10,000/)).toBeInTheDocument();
+  });
+});
+
+describe('Dashboard expected usage rate and individual savings goals', () => {
+  const baseDashboard = {
+    yearMonth: '2026-12',
+    totalNetWorth: 5000000,
+    totalAccountBalance: 5000000,
+    monthIncome: 3000000,
+    monthExpense: 1200000,
+    monthNet: 1800000,
+    budget: null,
+    savingsTotalTarget: 1000000,
+    savingsTotalCurrent: 5000000,
+    savingsRate: 100,
+    recentTransactions: [],
+    accountBalances: [],
+    assetTrend: [],
+    categorySummary: [],
+    bankSummary: { totalSupported: 3, connectedCount: 0, issueCount: 0, lastSyncedAt: null, isMockMode: false },
+  };
+
+  it('shows 40% expected usage rate and individual goals without aggregate savings rate', async () => {
+    vi.spyOn(services.dashboard, 'getDashboard').mockResolvedValue(baseDashboard);
+    vi.spyOn(services.categories, 'list').mockResolvedValue([]);
+    vi.spyOn(services.savings, 'list').mockResolvedValue([
+      { id: 'g1', name: '여행 적금', targetAmount: 1000000, currentAmount: 500000, targetDate: null, isCompleted: false },
+      { id: 'g2', name: '비상금', targetAmount: 200000, currentAmount: 300000, targetDate: null, isCompleted: true },
+    ]);
+
+    render(
+      <MemoryRouter>
+        <AppProvider>
+          <DashboardPage />
+        </AppProvider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('월간 예상 사용률')).toBeInTheDocument();
+    });
+    expect(screen.getByText('40%')).toBeInTheDocument();
+    expect(screen.getByText('여행 적금')).toBeInTheDocument();
+    expect(screen.getByText('50%')).toBeInTheDocument();
+    expect(screen.getByText('비상금')).toBeInTheDocument();
+    expect(screen.getByText('100%')).toBeInTheDocument(); // 300,000 / 200,000 capped at 100%
+    expect(screen.queryByText('저축 목표 진행률')).not.toBeInTheDocument();
+  });
+
+  it('allows expected usage rate > 100% (120%) and shows empty state when no goals exist', async () => {
+    vi.spyOn(services.dashboard, 'getDashboard').mockResolvedValue({
+      ...baseDashboard,
+      monthIncome: 3000000,
+      monthExpense: 3600000,
+      monthNet: -600000,
+    });
+    vi.spyOn(services.categories, 'list').mockResolvedValue([]);
+    vi.spyOn(services.savings, 'list').mockResolvedValue([]);
+
+    render(
+      <MemoryRouter>
+        <AppProvider>
+          <DashboardPage />
+        </AppProvider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('120%')).toBeInTheDocument();
+    });
+    expect(screen.getByText('등록된 저축 목표가 없습니다.')).toBeInTheDocument();
   });
 });
