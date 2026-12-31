@@ -71,6 +71,7 @@ export const DashboardPage: React.FC = () => {
 
   const catMap = Object.fromEntries(categories.map((c) => [c.id, c]));
   const accMap = Object.fromEntries(data.accountBalances.map((a) => [a.id, a]));
+  const visibleAccounts = data.accountBalances.filter((acc) => acc.isActive && !acc.isHidden);
 
   return (
     <div className="stack-md">
@@ -295,7 +296,7 @@ export const DashboardPage: React.FC = () => {
             <Link to="/assets" className="btn-link">전체 계좌</Link>
           </div>
           <div className="stack-sm">
-            {data.accountBalances.slice(0, 4).map((acc) => (
+            {visibleAccounts.slice(0, 4).map((acc) => (
               <div
                 key={acc.id}
                 className="kv-row"

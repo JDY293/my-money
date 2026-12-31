@@ -152,4 +152,38 @@ describe('Dashboard budget usage rate and individual savings goals', () => {
     expect(screen.getByText('미설정')).toBeInTheDocument();
     expect(screen.getByText('등록된 저축 목표가 없습니다.')).toBeInTheDocument();
   });
+
+  it('hides hidden and inactive accounts in account balances card while keeping totals unchanged', async () => {
+    vi.spyOn(services.dashboard, 'getDashboard').mockResolvedValue({
+      ...baseDashboard,
+      totalNetWorth: 300000,
+      totalAccountBalance: 300000,
+      accountBalances: [
+        { id: 'a1', name: '활성 기본통장', accountType: '입출금 통장', initialBalance: 200000, balance: 200000, isActive: true, isHidden: false, bankConnectionId: null, bankName: '카카오뱅크', maskedAccountNumber: null, lastSyncedAt: null, createdAt: '2026-12-31T00:00:00Z' },
+        { id: 'a2', name: '숨김 통장', accountType: '입출금 통장', initialBalance: 100000, balance: 100000, isActive: true, isHidden: true, bankConnectionId: null, bankName: '우리은행', maskedAccountNumber: null, lastSyncedAt: null, createdAt: '2026-12-31T00:00:00Z' },
+        { id: 'a3', name: '비활성 통장', accountType: '저축·예금', initialBalance: 900000, balance: 900000, isActive: false, isHidden: false, bankConnectionId: null, bankName: 'IBK기업은행', maskedAccountNumber: null, lastSyncedAt: null, createdAt: '2026-12-31T00:00:00Z' },
+        { id: 'a4', name: '숨김+비활성 통장', accountType: '현금', initialBalance: 50000, balance: 50000, isActive: false, isHidden: true, bankConnectionId: null, bankName: null, maskedAccountNumber: null, lastSyncedAt: null, createdAt: '2026-12-31T00:00:00Z' },
+      ],
+    });
+    vi.spyOn(services.categories, 'list').mockResolvedValue([]);
+    vi.spyOn(services.savings, 'list').mockResolvedValue([]);
+
+    render(
+      <MemoryRouter>
+        <AppProvider>
+          <DashboardPage />
+        </AppProvider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('계좌 잔액 & 금융기관 상태')).toBeInTheDocument();
+    });
+    expect(screen.getByText('활성 기본통장')).toBeInTheDocument();
+    expect(screen.queryByText('숨김 통장')).not.toBeInTheDocument();
+    expect(screen.queryByText('비활성 통장')).not.toBeInTheDocument();
+    expect(screen.queryByText('숨김+비활성 통장')).not.toBeInTheDocument();
+    expect(screen.getByText('₩300,000')).toBeInTheDocument();
+    expect(screen.getByText(/전체 계좌 잔액 ₩300,000/)).toBeInTheDocument();
+  });
 });
