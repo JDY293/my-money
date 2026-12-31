@@ -206,7 +206,10 @@ export const DashboardPage: React.FC = () => {
           ) : (
             <div className="stack-sm">
               {savingsGoals.map((goal) => {
-                const rate = calcGoalRate(goal.currentAmount, goal.targetAmount);
+                // Match SavingsPage: auto-sync display with active accounts net worth (totalNetWorth).
+                // Stored DB goal.currentAmount remains preserved and untouched.
+                const syncedCurrent = data.totalNetWorth;
+                const rate = calcGoalRate(syncedCurrent, goal.targetAmount);
                 return (
                   <div key={goal.id} className="stack-sm" style={{ gap: 6 }}>
                     <div className="row-between" style={{ fontSize: 13 }}>
@@ -215,7 +218,7 @@ export const DashboardPage: React.FC = () => {
                     </div>
                     <ProgressBar value={rate} />
                     <div className="text-muted tabular-nums" style={{ fontSize: 12 }}>
-                      {formatKRW(goal.currentAmount)} / {formatKRW(goal.targetAmount)}
+                      {formatKRW(syncedCurrent)} / {formatKRW(goal.targetAmount)}
                     </div>
                   </div>
                 );
