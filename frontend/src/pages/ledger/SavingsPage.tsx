@@ -3,12 +3,18 @@ import { Plus } from 'lucide-react';
 import { Badge, Button, Card, EmptyState, ErrorState, Modal, PageHeader, ProgressBar, SkeletonBlock } from '../../components/ui';
 import { useApp } from '../../context/AppContext';
 import { services } from '../../services';
-import type { SavingsGoal } from '../../types/domain';
+import type { Account, SavingsGoal } from '../../types/domain';
 import { formatKRW } from '../../utils/format';
+
+const calcCappedRate = (current: number, target: number): number => {
+  if (target <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round((current / target) * 100)));
+};
 
 export const SavingsPage: React.FC = () => {
   const { dataVersion, bumpDataVersion, showToast } = useApp();
   const [goals, setGoals] = useState<SavingsGoal[]>([]);
+  const [accounts, setAccounts] = useState<Account[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -23,7 +29,12 @@ export const SavingsPage: React.FC = () => {
     setLoading(true);
     setError('');
     try {
-      setGoals(await services.savings.list());
+      const [goalRows, accountRows] = await Promise.all([
+        services.savings.list(),
+        services.accounts.list(),
+      ]);
+      setGoals(goalRows);
+      setAccounts(accountRows);
     } catch (err) {
       setError(err instanceof Error ? err.message : '저축 목표를 불러오지 못했습니다.');
     } finally {
@@ -79,15 +90,16 @@ export const SavingsPage: React.FC = () => {
     showToast('저축 목표가 삭제되었습니다.');
   };
 
+  const activeNetWorth = accounts.filter((a) => a.isActive).reduce((s, a) => s + a.balance, 0);
   const totalTarget = goals.reduce((s, g) => s + g.targetAmount, 0);
-  const totalCurrent = goals.reduce((s, g) => s + g.currentAmount, 0);
-  const overallRate = totalTarget > 0 ? Math.round((totalCurrent / totalTarget) * 100) : 0;
+  const totalCurrent = activeNetWorth;
+  const overallRate = calcCappedRate(totalCurrent, totalTarget);
 
   return (
     <div className="stack-md">
       <PageHeader
         title="저축 목표 관리"
-        description="목표 금액과 진행률을 추적합니다."
+        description="대시보드 총 순자산(활성 계좌 합계)과 연동해 목표 진행률을 추적합니다."
         actions={
           <Button variant="primary" size="sm" onClick={openCreate}>
             <Plus size={14} aria-hidden="true" />
@@ -98,12 +110,12 @@ export const SavingsPage: React.FC = () => {
 
       <Card className="stack-sm">
         <div className="row-between">
-          <span className="font-semibold">전체 저축 목표 달성률</span>
+          <span className="font-semibold">전체 저축 목표 달성률 (순자산 자동 연동)</span>
           <Badge variant="success">{overallRate}%</Badge>
         </div>
         <ProgressBar value={overallRate} />
         <div className="text-muted tabular-nums" style={{ fontSize: 13 }}>
-          총 적립 {formatKRW(totalCurrent)} / 총 목표 {formatKRW(totalTarget)}
+          현재 순자산 {formatKRW(totalCurrent)} / 총 목표 {formatKRW(totalTarget)}
         </div>
       </Card>
 
@@ -116,7 +128,7 @@ export const SavingsPage: React.FC = () => {
       ) : (
         <div className="grid-2">
           {goals.map((g) => {
-            const rate = g.targetAmount > 0 ? Math.round((g.currentAmount / g.targetAmount) * 100) : 0;
+            const rate = calcCappedRate(activeNetWorth, g.targetAmount);
             return (
               <Card key={g.id} className="stack-sm">
                 <div className="row-between">
@@ -125,8 +137,11 @@ export const SavingsPage: React.FC = () => {
                 </div>
                 <ProgressBar value={rate} />
                 <div className="row-between" style={{ fontSize: 13 }}>
-                  <span className="tabular-nums">{formatKRW(g.currentAmount)} / {formatKRW(g.targetAmount)}</span>
+                  <span className="tabular-nums">{formatKRW(activeNetWorth)} / {formatKRW(g.targetAmount)}</span>
                   <span className="text-muted tabular-nums">{g.targetDate || '기한 없음'}</span>
+                </div>
+                <div className="text-muted tabular-nums" style={{ fontSize: 12 }}>
+                  저장된 수동 적립액: {formatKRW(g.currentAmount)}
                 </div>
                 <div className="row">
                   <Button variant="outline" size="sm" onClick={() => openEdit(g)}>수정</Button>

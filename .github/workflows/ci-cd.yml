@@ -62,6 +62,7 @@ jobs:
           --tests com.mymoney.classification.OllamaAiMerchantClassifierTest
           --tests com.mymoney.OracleTestIsolationGuardTest
           --tests com.mymoney.AuthAndIsolationTest
+          --tests com.mymoney.ledger.BudgetAndSavingsTest
           --no-daemon
 
       - name: Build Backend JAR

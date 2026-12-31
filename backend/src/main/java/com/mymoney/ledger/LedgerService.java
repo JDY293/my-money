@@ -822,10 +822,87 @@ public class LedgerService {
         );
         if (rows.isEmpty()) return null;
         long amount = ((Number) rows.get(0).get("amount")).longValue();
-        List<TransactionDto> expTxs = listTransactions(userId, yearMonth, null, null, "EXPENSE", null, null, null);
-        long spent = expTxs.stream().filter(t -> isEffectiveTx(t, superseded)).mapToLong(TransactionDto::amount).sum();
+        List<TransactionDto> monthTxs = listTransactions(userId, yearMonth, null, null, null, null, null, null);
+        Set<UUID> activeAccountIds = listAccounts(userId).stream()
+            .filter(AccountDto::isActive)
+            .map(AccountDto::id)
+            .collect(Collectors.toSet());
+        Set<UUID> internalTransferExpenseIds = findInternalTransferExpenseIds(monthTxs, superseded, activeAccountIds);
+        long spent = monthTxs.stream()
+            .filter(t -> isEffectiveTx(t, superseded)
+                && "EXPENSE".equals(t.txType())
+                && !internalTransferExpenseIds.contains(t.id()))
+            .mapToLong(TransactionDto::amount)
+            .sum();
         int rate = amount > 0 ? (int) Math.round((spent * 100.0) / amount) : 0;
         return new BudgetDto(DbValues.toUuid(rows.get(0).get("id")), yearMonth, null, amount, spent, amount - spent, rate);
+    }
+
+    /**
+     * Conservatively identifies EXPENSE transactions that are unambiguous 1-to-1 internal
+     * transfers between two different active accounts owned by the same user
+     * (same date, exact same amount, unique pair, and not an explicit card payment).
+     * Never modifies stored transaction rows.
+     * Ambiguous/unlinked/card/external transfers are intentionally NOT excluded.
+     */
+    static Set<UUID> findInternalTransferExpenseIds(
+        List<TransactionDto> monthTxs,
+        Set<UUID> superseded,
+        Set<UUID> activeAccountIds
+    ) {
+        if (activeAccountIds == null || activeAccountIds.size() < 2) {
+            return Set.of();
+        }
+        Map<String, List<TransactionDto>> incomeByKey = new HashMap<>();
+        Map<String, List<TransactionDto>> expenseByKey = new HashMap<>();
+        for (TransactionDto tx : monthTxs) {
+            if (!isEffectiveTxStatic(tx, superseded)) continue;
+            if (tx.accountId() == null || !activeAccountIds.contains(tx.accountId())) continue;
+            String key = tx.txDate() + "|" + tx.amount();
+            if ("INCOME".equals(tx.txType())) {
+                incomeByKey.computeIfAbsent(key, k -> new ArrayList<>()).add(tx);
+            } else if ("EXPENSE".equals(tx.txType())) {
+                expenseByKey.computeIfAbsent(key, k -> new ArrayList<>()).add(tx);
+            }
+        }
+        if (incomeByKey.isEmpty() || expenseByKey.isEmpty()) {
+            return Set.of();
+        }
+        Set<UUID> excludedExpenseIds = new HashSet<>();
+        for (Map.Entry<String, List<TransactionDto>> entry : expenseByKey.entrySet()) {
+            List<TransactionDto> expenses = entry.getValue();
+            List<TransactionDto> incomes = incomeByKey.get(entry.getKey());
+            if (incomes == null) continue;
+            // Strict bidirectional uniqueness: if multiple EXPENSE or INCOME rows share the same
+            // (date, amount), treat as ambiguous and do NOT arbitrarily pick one to exclude.
+            if (expenses.size() != 1 || incomes.size() != 1) continue;
+            TransactionDto exp = expenses.get(0);
+            TransactionDto inc = incomes.get(0);
+            if (exp.accountId().equals(inc.accountId())) continue;
+            if (looksLikeExternalCardExpense(exp)) continue;
+            excludedExpenseIds.add(exp.id());
+        }
+        return excludedExpenseIds;
+    }
+
+    private static boolean looksLikeExternalCardExpense(TransactionDto tx) {
+        String combined = ((tx.title() == null ? "" : tx.title()) + " " + (tx.memo() == null ? "" : tx.memo()));
+        return combined.contains("카드 결제")
+            || combined.contains("체크카드")
+            || combined.contains("신용카드")
+            || combined.contains("카드 승인");
+    }
+
+    private static boolean isEffectiveTxStatic(TransactionDto tx, Set<UUID> superseded) {
+        return tx != null
+            && !"CANCELED".equals(tx.txStatus())
+            && !superseded.contains(tx.id());
+    }
+
+    private static int computeCappedRate(long current, long target) {
+        if (target <= 0) return 0;
+        long raw = Math.round((current * 100.0) / target);
+        return (int) Math.max(0L, Math.min(100L, raw));
     }
 
     @Transactional
@@ -1088,8 +1165,10 @@ public class LedgerService {
         long expense = monthTxs.stream().filter(t -> isEffectiveTx(t, superseded) && "EXPENSE".equals(t.txType())).mapToLong(TransactionDto::amount).sum();
         List<SavingsGoalDto> goals = listSavingsGoals(userId);
         long savTarget = goals.stream().mapToLong(SavingsGoalDto::targetAmount).sum();
-        long savCur = goals.stream().mapToLong(SavingsGoalDto::currentAmount).sum();
-        int savRate = savTarget > 0 ? (int) Math.round((savCur * 100.0) / savTarget) : 0;
+        // Auto-sync savings current amount with dashboard total net worth (sum of active accounts).
+        // Stored savings_goals.current_amount remains preserved for manual reference.
+        long savCur = totalBal;
+        int savRate = computeCappedRate(savCur, savTarget);
 
         Integer connected = jdbc.queryForObject(
             "SELECT COUNT(*) FROM bank_connections WHERE user_id = :uid AND status = 'CONNECTED'",
