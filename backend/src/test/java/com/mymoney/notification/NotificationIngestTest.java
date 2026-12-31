@@ -575,4 +575,127 @@ class NotificationIngestTest {
                 "하나통장", "입출금 통장", 0, "HANA", "111-2222-3333"
             ))).getStatus());
     }
+
+    @Test
+    void kakaoBankCardExpenseSingleActiveAccountFallbackRespectsStrictGuards() {
+        String sfx = UUID.randomUUID().toString().substring(0, 8);
+        UUID userSingle = authService.signup(new SignupRequest("FbSingle", "fb-single-" + sfx + "@local.test", "Pass!123456")).userId();
+        UUID userZero = authService.signup(new SignupRequest("FbZero", "fb-zero-" + sfx + "@local.test", "Pass!123456")).userId();
+        UUID userMulti = authService.signup(new SignupRequest("FbMulti", "fb-multi-" + sfx + "@local.test", "Pass!123456")).userId();
+        UUID userNotReady = authService.signup(new SignupRequest("FbNotReady", "fb-notready-" + sfx + "@local.test", "Pass!123456")).userId();
+        UUID userOther = authService.signup(new SignupRequest("FbOther", "fb-other-" + sfx + "@local.test", "Pass!123456")).userId();
+
+        String tokSingle = service.pairDevice(new DevicePairRequest(service.issuePairingCode(userSingle).pairingCode(), "DevSingle")).deviceToken();
+        String tokZero = service.pairDevice(new DevicePairRequest(service.issuePairingCode(userZero).pairingCode(), "DevZero")).deviceToken();
+        String tokMulti = service.pairDevice(new DevicePairRequest(service.issuePairingCode(userMulti).pairingCode(), "DevMulti")).deviceToken();
+        String tokNotReady = service.pairDevice(new DevicePairRequest(service.issuePairingCode(userNotReady).pairingCode(), "DevNotReady")).deviceToken();
+
+        // userSingle: 1 active match-ready KAKAOBANK account + 1 inactive KAKAOBANK account + 1 active IBK account
+        var kakaoSingle = ledgerService.createAccount(userSingle, new com.mymoney.ledger.LedgerDtos.AccountUpsertRequest(
+            "카카오 주거래", "입출금 통장", 100000, "KAKAOBANK", "3333-01-1234567"
+        ));
+        var kakaoInactive = ledgerService.createAccount(userSingle, new com.mymoney.ledger.LedgerDtos.AccountUpsertRequest(
+            "카카오 비활성", "입출금 통장", 50000, "KAKAOBANK", "3333-02-7654321"
+        ));
+        jdbc.update("UPDATE accounts SET is_active = FALSE WHERE id = ?", kakaoInactive.id());
+        ledgerService.createAccount(userSingle, new com.mymoney.ledger.LedgerDtos.AccountUpsertRequest(
+            "IBK 단일", "입출금 통장", 50000, "IBK", "070-111111-02-222"
+        ));
+
+        // userOther: separate active KAKAOBANK account (must never leak into userZero or userSingle)
+        ledgerService.createAccount(userOther, new com.mymoney.ledger.LedgerDtos.AccountUpsertRequest(
+            "타인 카카오", "입출금 통장", 90000, "KAKAOBANK", "3333-09-9999999"
+        ));
+
+        // userMulti: 2 active match-ready KAKAOBANK accounts
+        ledgerService.createAccount(userMulti, new com.mymoney.ledger.LedgerDtos.AccountUpsertRequest(
+            "카카오1", "입출금 통장", 10000, "KAKAOBANK", "3333-01-1114567"
+        ));
+        ledgerService.createAccount(userMulti, new com.mymoney.ledger.LedgerDtos.AccountUpsertRequest(
+            "카카오2", "입출금 통장", 20000, "KAKAOBANK", "3333-02-2224567"
+        ));
+
+        // userNotReady: 1 active KAKAOBANK account, but fewer than 4 visible digits (not matchReady)
+        ledgerService.createAccount(userNotReady, new com.mymoney.ledger.LedgerDtos.AccountUpsertRequest(
+            "카카오 미완성", "입출금 통장", 30000, "KAKAOBANK", "***-**-123"
+        ));
+
+        // 1) Fallback SUCCESS: KAKAOBANK + EXPENSE + transferDetected=FALSE + maskedAccountHint=null
+        var r1 = service.ingestTransaction(tokSingle, new IngestTransactionRequest(
+            "evt-fb-1-" + sfx, "KAKAOBANK", "EXPENSE", 7120, LocalDate.of(2026, 12, 31), "카드결제가맹점", "", "NORMAL", null, false
+        ));
+        assertEquals(kakaoSingle.id(), ledgerService.getTransaction(userSingle, r1.transactionId()).accountId());
+
+        // 2) Fallback SUCCESS: maskedAccountHint blank
+        var r2 = service.ingestTransaction(tokSingle, new IngestTransactionRequest(
+            "evt-fb-2-" + sfx, "KAKAOBANK", "EXPENSE", 3500, LocalDate.of(2026, 12, 31), "편의점", "", "NORMAL", "   ", false
+        ));
+        assertEquals(kakaoSingle.id(), ledgerService.getTransaction(userSingle, r2.transactionId()).accountId());
+
+        // 3) Reject: KAKAOBANK + INCOME
+        var r3 = service.ingestTransaction(tokSingle, new IngestTransactionRequest(
+            "evt-fb-3-" + sfx, "KAKAOBANK", "INCOME", 10000, LocalDate.of(2026, 12, 31), "입금자", "", "NORMAL", null, false
+        ));
+        assertNull(ledgerService.getTransaction(userSingle, r3.transactionId()).accountId());
+
+        // 4) Reject: other bank (IBK) + EXPENSE
+        var r4 = service.ingestTransaction(tokSingle, new IngestTransactionRequest(
+            "evt-fb-4-" + sfx, "IBK", "EXPENSE", 4000, LocalDate.of(2026, 12, 31), "카페", "", "NORMAL", null, false
+        ));
+        assertNull(ledgerService.getTransaction(userSingle, r4.transactionId()).accountId());
+
+        // 5) Reject: transferDetected = TRUE
+        var r5 = service.ingestTransaction(tokSingle, new IngestTransactionRequest(
+            "evt-fb-5-" + sfx, "KAKAOBANK", "EXPENSE", 5000, LocalDate.of(2026, 12, 31), "이체상대", "", "NORMAL", null, true
+        ));
+        assertNull(ledgerService.getTransaction(userSingle, r5.transactionId()).accountId());
+
+        // 6) Reject: transferDetected = null
+        var r6 = service.ingestTransaction(tokSingle, new IngestTransactionRequest(
+            "evt-fb-6-" + sfx, "KAKAOBANK", "EXPENSE", 6000, LocalDate.of(2026, 12, 31), "미확인결제", "", "NORMAL", null, null
+        ));
+        assertNull(ledgerService.getTransaction(userSingle, r6.transactionId()).accountId());
+
+        // 7) & 13) Reject: 0 active KAKAOBANK accounts (userOther's account must be excluded)
+        var r7 = service.ingestTransaction(tokZero, new IngestTransactionRequest(
+            "evt-fb-7-" + sfx, "KAKAOBANK", "EXPENSE", 7120, LocalDate.of(2026, 12, 31), "카드결제가맹점", "", "NORMAL", null, false
+        ));
+        assertNull(ledgerService.getTransaction(userZero, r7.transactionId()).accountId());
+
+        // 8) Reject: 2 active KAKAOBANK accounts
+        var r8 = service.ingestTransaction(tokMulti, new IngestTransactionRequest(
+            "evt-fb-8-" + sfx, "KAKAOBANK", "EXPENSE", 7120, LocalDate.of(2026, 12, 31), "카드결제가맹점", "", "NORMAL", null, false
+        ));
+        assertNull(ledgerService.getTransaction(userMulti, r8.transactionId()).accountId());
+
+        // 9) Reject: 1 active KAKAOBANK account but not matchReady (< 4 visible digits)
+        var r9 = service.ingestTransaction(tokNotReady, new IngestTransactionRequest(
+            "evt-fb-9-" + sfx, "KAKAOBANK", "EXPENSE", 7120, LocalDate.of(2026, 12, 31), "카드결제가맹점", "", "NORMAL", null, false
+        ));
+        assertNull(ledgerService.getTransaction(userNotReady, r9.transactionId()).accountId());
+
+        // 10) Existing hint match preserved
+        var r10 = service.ingestTransaction(tokSingle, new IngestTransactionRequest(
+            "evt-fb-10-" + sfx, "KAKAOBANK", "EXPENSE", 2000, LocalDate.of(2026, 12, 31), "커피", "", "NORMAL", "1234567", false
+        ));
+        assertEquals(kakaoSingle.id(), ledgerService.getTransaction(userSingle, r10.transactionId()).accountId());
+
+        // 11) Hint present but UNMATCHED -> null, NO fallback
+        var r11 = service.ingestTransaction(tokSingle, new IngestTransactionRequest(
+            "evt-fb-11-" + sfx, "KAKAOBANK", "EXPENSE", 2100, LocalDate.of(2026, 12, 31), "커피", "", "NORMAL", "9999999", false
+        ));
+        assertNull(ledgerService.getTransaction(userSingle, r11.transactionId()).accountId());
+
+        // 12) Hint present and AMBIGUOUS (userMulti) -> null, NO fallback
+        var r12 = service.ingestTransaction(tokMulti, new IngestTransactionRequest(
+            "evt-fb-12-" + sfx, "KAKAOBANK", "EXPENSE", 2200, LocalDate.of(2026, 12, 31), "커피", "", "NORMAL", "4567", false
+        ));
+        assertNull(ledgerService.getTransaction(userMulti, r12.transactionId()).accountId());
+
+        // 13b) Hint matching another user's account -> null, NO fallback
+        var r13 = service.ingestTransaction(tokSingle, new IngestTransactionRequest(
+            "evt-fb-13-" + sfx, "KAKAOBANK", "EXPENSE", 2300, LocalDate.of(2026, 12, 31), "커피", "", "NORMAL", "9999999", false
+        ));
+        assertNull(ledgerService.getTransaction(userSingle, r13.transactionId()).accountId());
+    }
 }

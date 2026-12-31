@@ -577,8 +577,15 @@ public class NotificationIngestService {
             .toList();
     }
 
-    private UUID resolveMatchedAccountId(UUID userId, String bankCode, String maskedAccountHint) {
-        if (maskedAccountHint == null || maskedAccountHint.isBlank()) {
+    private UUID resolveMatchedAccountId(
+        UUID userId,
+        String bankCode,
+        String txType,
+        Boolean transferDetected,
+        String maskedAccountHint
+    ) {
+        boolean hasHint = maskedAccountHint != null && !maskedAccountHint.isBlank();
+        if (!hasHint && !isSingleActiveAccountFallbackEligible(bankCode, txType, transferDetected)) {
             return null;
         }
         List<AccountNumberMatcher.CandidateAccount> candidates = jdbc.query(
@@ -595,12 +602,34 @@ public class NotificationIngestService {
                 DbValues.getBool(rs, "is_active")
             )
         );
-        AccountNumberMatcher.MatchResult result = AccountNumberMatcher.findUniqueMatch(
-            candidates, bankCode, maskedAccountHint
-        );
-        return result.status() == AccountNumberMatcher.MatchStatus.MATCHED
-            ? result.matchedAccountId()
-            : null;
+        if (hasHint) {
+            AccountNumberMatcher.MatchResult result = AccountNumberMatcher.findUniqueMatch(
+                candidates, bankCode, maskedAccountHint
+            );
+            return result.status() == AccountNumberMatcher.MatchStatus.MATCHED
+                ? result.matchedAccountId()
+                : null;
+        }
+        UUID singleMatchReadyAccountId = null;
+        int matchReadyCount = 0;
+        for (AccountNumberMatcher.CandidateAccount acc : candidates) {
+            if (!acc.isActive()) continue;
+            if (acc.bankCode() == null || !bankCode.equals(acc.bankCode().trim().toUpperCase())) continue;
+            String normalized = AccountNumberMatcher.normalize(acc.maskedAccountNumber());
+            if (normalized == null || AccountNumberMatcher.countDigits(normalized) < 4) continue;
+            matchReadyCount++;
+            if (matchReadyCount > 1) {
+                return null;
+            }
+            singleMatchReadyAccountId = acc.id();
+        }
+        return matchReadyCount == 1 ? singleMatchReadyAccountId : null;
+    }
+
+    private boolean isSingleActiveAccountFallbackEligible(String bankCode, String txType, Boolean transferDetected) {
+        return "KAKAOBANK".equals(bankCode)
+            && "EXPENSE".equals(txType)
+            && Boolean.FALSE.equals(transferDetected);
     }
 
     @Transactional
@@ -692,7 +721,7 @@ public class NotificationIngestService {
             }
         }
 
-        UUID accountId = resolveMatchedAccountId(userId, bankCode, req.maskedAccountNumber());
+        UUID accountId = resolveMatchedAccountId(userId, bankCode, txType, transferDetected, req.maskedAccountNumber());
         String defaultPaymentMethod = DEFAULT_PAYMENT_METHOD;
         String defaultPaymentMethodName = BUILT_IN_PAYMENT_METHOD_LABELS.get(DEFAULT_PAYMENT_METHOD);
         UUID txId = UUID.randomUUID();
