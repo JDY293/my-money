@@ -53,7 +53,7 @@ public class OllamaAiMerchantClassifier implements AiMerchantClassifier {
         @Value("${app.classification.ollama.base-url:http://127.0.0.1:11434}") String baseUrl,
         @Value("${app.classification.ollama.model:qwen2.5:3b}") String model,
         @Value("${app.classification.ollama.keep-alive:5m}") String keepAlive,
-        @Value("${app.classification.ai-timeout-ms:5000}") long timeoutMs
+        @Value("${app.classification.ai-timeout-ms:7000}") long timeoutMs
     ) {
         this.objectMapper = objectMapper;
         this.chatEndpoint = validateLoopbackChatEndpoint(baseUrl);
@@ -136,11 +136,23 @@ public class OllamaAiMerchantClassifier implements AiMerchantClassifier {
 
     private String buildRequestJson(String txType, String normalizedMerchant, List<String> allowedCategories) throws Exception {
         String systemPrompt = """
-            You are a conservative Korean bank merchant classifier.
-            Choose EXACTLY ONE category from allowed_categories. Never invent new categories.
-            Do not guess specific purchased items. Use a concise merchant-based title only.
-            If uncertain, set confidence below 60.
-            Respond with JSON only: {"category":"...","title":"...","confidence":0-100}
+            당신은 보수적인 한국 은행 가맹점 업종 분류기입니다.
+            반드시 allowed_categories 목록에 있는 카테고리 중 정확히 하나만 선택하세요. 새 카테고리를 만들지 마세요.
+            구매한 개별 상품을 추측하지 말고 가맹점 업종 기준으로만 분류하세요.
+
+            업종 경계 기준:
+            - 카페·간식: 커피전문점, 베이커리, 디저트, 아이스크림 전문점 (예: "메가커피", "뚜레쥬르")
+            - 식비: 식당, 패스트푸드, 치킨, 배달앱, 편의점, 대형마트, 슈퍼마켓 (예: "gs슈퍼", "요기요", "버거킹")
+            - 쇼핑: 온라인 종합몰, 의류, 화장품, 잡화 리테일 (예: "지마켓", "자라", "에이블리")
+            - 생활용품: 가구, 인테리어, 생활잡화 전문점 (예: "오늘의집", "모던하우스")
+            - 교통: 버스, 지하철, 기차, 택시, 호출앱, 주유소, 주차장, 고속도로 통행료 (예: "고속버스", "에쓰오일")
+            - 주거·통신: 이동통신사, 인터넷, 전기, 가스, 수도, 관리비, 월세 (예: "알뜰폰", "한국가스공사")
+            - 의료·건강: 병원, 의원, 치과, 한의원, 약국, 건강검진 (예: "연세의원", "온누리약국")
+            - 문화·여가: 영화관, OTT, 도서, 공연, 여행, 숙박, 헬스장 (예: "메가박스", "인터파크", "왓챠")
+            - 기타: 업종을 알 수 없는 상호, 무작위 문자열, 모호한 영문/숫자 코드
+
+            업종이 확실하지 않거나 임의 문자열이면 반드시 category를 "기타"로 하고 confidence를 40 이하로 설정하세요.
+            오직 JSON 객체 하나만 출력하세요: {"category":"...","title":"간결한 거래제목","confidence":0-100}
             """.trim();
 
         Map<String, Object> userPayload = new LinkedHashMap<>();

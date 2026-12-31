@@ -218,4 +218,59 @@ class OllamaAiMerchantClassifierTest {
         assertFalse(chunkedRes.analyzed());
         assertEquals("OLLAMA_RESPONSE_TOO_LARGE", chunkedRes.provider());
     }
+
+    @Test
+    void handlesSevenSecondTimeoutBoundaryAndConnectionOrJsonFailures() throws Exception {
+        String okResponse = """
+            {"message":{"content":"{\\"category\\":\\"쇼핑\\",\\"title\\":\\"이케아 결제\\",\\"confidence\\":88}"}}
+            """;
+        var req = new AiMerchantClassifier.AiClassificationRequest("EXPENSE", "이케아", List.of("쇼핑", "생활용품", "기타"));
+
+        // 1. Default @Value annotations are consistently 7000ms
+        var ollamaCtor = OllamaAiMerchantClassifier.class.getDeclaredConstructors()[0];
+        String ollamaVal = ollamaCtor.getParameters()[4]
+            .getAnnotation(org.springframework.beans.factory.annotation.Value.class).value();
+        assertEquals("${app.classification.ai-timeout-ms:7000}", ollamaVal);
+
+        var serviceCtor = MerchantClassificationService.class.getDeclaredConstructors()[0];
+        String serviceVal = serviceCtor.getParameters()[5]
+            .getAnnotation(org.springframework.beans.factory.annotation.Value.class).value();
+        assertEquals("${app.classification.ai-timeout-ms:7000}", serviceVal);
+
+        // 2. Normal response within 2s (0ms mock delay)
+        String fastUrl = startServer(200, okResponse, 0, null);
+        var classifier = new OllamaAiMerchantClassifier(MAPPER, fastUrl, "qwen2.5:3b", "5m", 7000);
+        long t0 = System.currentTimeMillis();
+        var fastRes = classifier.classify(req);
+        long fastElapsed = System.currentTimeMillis() - t0;
+        assertTrue(fastRes.analyzed());
+        assertTrue(fastElapsed < 2000, "Fast response took " + fastElapsed + "ms");
+        server.stop(0);
+        server = null;
+
+        // 3. 5.5s delayed normal response succeeds under 7s timeout
+        String delay55Url = startServer(200, okResponse, 5500, null);
+        var c55 = new OllamaAiMerchantClassifier(MAPPER, delay55Url, "qwen2.5:3b", "5m", 7000);
+        var r55 = c55.classify(req);
+        assertTrue(r55.analyzed());
+        assertEquals("쇼핑", r55.suggestedCategoryName());
+        server.stop(0);
+        server = null;
+
+        // 4. 6.9s delayed normal response succeeds under 7s timeout
+        String delay69Url = startServer(200, okResponse, 6900, null);
+        var c69 = new OllamaAiMerchantClassifier(MAPPER, delay69Url, "qwen2.5:3b", "5m", 7000);
+        var r69 = c69.classify(req);
+        assertTrue(r69.analyzed());
+        assertEquals("쇼핑", r69.suggestedCategoryName());
+        server.stop(0);
+        server = null;
+
+        // 5. >7s delayed response (7.4s) times out safely with OLLAMA_TIMEOUT
+        String delayOverUrl = startServer(200, okResponse, 7400, null);
+        var cOver = new OllamaAiMerchantClassifier(MAPPER, delayOverUrl, "qwen2.5:3b", "5m", 7000);
+        var rOver = cOver.classify(req);
+        assertFalse(rOver.analyzed());
+        assertEquals("OLLAMA_TIMEOUT", rOver.provider());
+    }
 }

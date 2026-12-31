@@ -53,7 +53,8 @@ data class ParsedTransactionEvent(
     val usedPostTimeFallback: Boolean = false,
     val confidence: Int,
     val confident: Boolean,
-    val maskedAccountNumber: String? = null
+    val maskedAccountNumber: String? = null,
+    val transferDetected: Boolean? = null
 )
 
 /**
@@ -465,7 +466,18 @@ class KakaoBankParser : BaseBankParser() {
         val base = super.parseWithReason(title, text, postedAtMillis, receivedAtMillis)
         val ev = base.event ?: return base
         val acct = accountParenRegex.find(text)?.groupValues?.get(1)?.trim()
-        return if (acct.isNullOrEmpty()) base else base.copy(event = ev.copy(maskedAccountNumber = acct))
+        val combined = "$title $text"
+        val isExplicitTransfer: Boolean? = when {
+            transferArrowRegex.containsMatchIn(text) && text.contains("입출금") -> true
+            combined.contains("결제") || combined.contains("승인") || combined.contains("체크카드") || combined.contains("신용카드") -> false
+            else -> null
+        }
+        return base.copy(
+            event = ev.copy(
+                maskedAccountNumber = acct ?: ev.maskedAccountNumber,
+                transferDetected = isExplicitTransfer
+            )
+        )
     }
 }
 

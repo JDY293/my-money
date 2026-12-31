@@ -279,4 +279,77 @@ class SQLiteMigrationTest {
             }
         }
     }
+
+    @Test
+    fun migration4To5AddsNullableTransferDetectedPreservesAllRowsAndSupportsThreeStates() {
+        withTempSqlite { conn, adapter ->
+            // 1. Create Room v4 schema and insert existing legacy rows
+            createV2Table(conn)
+            CollectorDatabase.MIGRATION_2_3.migrate(adapter)
+            CollectorDatabase.MIGRATION_3_4.migrate(adapter)
+            conn.createStatement().use { s ->
+                s.execute("INSERT INTO notification_events (id, eventId, bankCode, txType, amount, occurredDate, counterparty, status, txStatus, reviewFlags, retryCount, lastError, createdAt, updatedAt, maskedAccountNumber) VALUES (1, 'evt-v4-pending', 'KAKAOBANK', 'EXPENSE', 5000, '2026-12-30', '가맹점A', 'PENDING', 'NORMAL', '', 2, 'TIMEOUT', 100, 150, '3333-**-1234')")
+                s.execute("INSERT INTO notification_events (id, eventId, bankCode, txType, amount, occurredDate, counterparty, status, txStatus, reviewFlags, retryCount, lastError, createdAt, updatedAt, maskedAccountNumber) VALUES (2, 'evt-v4-sent', 'WOORI', 'INCOME', 12000, '2026-12-30', '상대방B', 'SENT', 'NORMAL', '', 0, NULL, 200, 250, '1002-**-5678')")
+            }
+
+            // 2. Run REAL CollectorDatabase.MIGRATION_4_5
+            CollectorDatabase.MIGRATION_4_5.migrate(adapter)
+
+            // 3. Verify transferDetected column exists, is nullable (notnull=0), default NULL
+            val columns = mutableMapOf<String, Pair<Int, String?>>()
+            conn.createStatement().use { s ->
+                s.executeQuery("PRAGMA table_info(notification_events)").use { rs ->
+                    while (rs.next()) {
+                        columns[rs.getString("name")] = rs.getInt("notnull") to rs.getString("dflt_value")
+                    }
+                }
+            }
+            assertTrue(columns.containsKey("transferDetected"))
+            assertEquals(0, columns["transferDetected"]!!.first)
+            assertTrue(columns["transferDetected"]!!.second == null || columns["transferDetected"]!!.second.equals("NULL", ignoreCase = true))
+
+            // 4. Verify legacy rows preserve ALL fields and transferDetected is strictly NULL
+            conn.createStatement().use { s ->
+                s.executeQuery("SELECT id, eventId, status, retryCount, lastError, maskedAccountNumber, transferDetected FROM notification_events ORDER BY id ASC").use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals(1L, rs.getLong("id"))
+                    assertEquals("evt-v4-pending", rs.getString("eventId"))
+                    assertEquals("PENDING", rs.getString("status"))
+                    assertEquals(2, rs.getInt("retryCount"))
+                    assertEquals("TIMEOUT", rs.getString("lastError"))
+                    assertEquals("3333-**-1234", rs.getString("maskedAccountNumber"))
+                    assertNull(rs.getObject("transferDetected"))
+
+                    assertTrue(rs.next())
+                    assertEquals(2L, rs.getLong("id"))
+                    assertEquals("evt-v4-sent", rs.getString("eventId"))
+                    assertEquals("SENT", rs.getString("status"))
+                    assertEquals(0, rs.getInt("retryCount"))
+                    assertNull(rs.getString("lastError"))
+                    assertEquals("1002-**-5678", rs.getString("maskedAccountNumber"))
+                    assertNull(rs.getObject("transferDetected"))
+
+                    assertFalse(rs.next())
+                }
+
+                // 5. Insert & read back new TRUE (1), FALSE (0), NULL rows after migration
+                s.execute("INSERT INTO notification_events (id, eventId, bankCode, txType, amount, occurredDate, counterparty, status, txStatus, reviewFlags, retryCount, lastError, createdAt, updatedAt, maskedAccountNumber, transferDetected) VALUES (3, 'evt-v5-true', 'KAKAOBANK', 'EXPENSE', 1000, '2026-12-31', '이체상대', 'PENDING', 'NORMAL', '', 0, NULL, 300, 300, '1111', 1)")
+                s.execute("INSERT INTO notification_events (id, eventId, bankCode, txType, amount, occurredDate, counterparty, status, txStatus, reviewFlags, retryCount, lastError, createdAt, updatedAt, maskedAccountNumber, transferDetected) VALUES (4, 'evt-v5-false', 'KAKAOBANK', 'EXPENSE', 2000, '2026-12-31', '결제가맹점', 'PENDING', 'NORMAL', '', 0, NULL, 400, 400, '1111', 0)")
+                s.execute("INSERT INTO notification_events (id, eventId, bankCode, txType, amount, occurredDate, counterparty, status, txStatus, reviewFlags, retryCount, lastError, createdAt, updatedAt, maskedAccountNumber, transferDetected) VALUES (5, 'evt-v5-null', 'IBK', 'EXPENSE', 3000, '2026-12-31', '미확인거래', 'PENDING', 'NORMAL', '', 0, NULL, 500, 500, '2222', NULL)")
+
+                s.executeQuery("SELECT id, transferDetected FROM notification_events WHERE id >= 3 ORDER BY id ASC").use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals(1, rs.getInt("transferDetected"))
+                    assertFalse(rs.wasNull())
+
+                    assertTrue(rs.next())
+                    assertEquals(0, rs.getInt("transferDetected"))
+                    assertFalse(rs.wasNull())
+
+                    assertTrue(rs.next())
+                    assertNull(rs.getObject("transferDetected"))
+                }
+            }
+        }
+    }
 }

@@ -144,6 +144,7 @@ class PolicyAndRetentionTest {
                 category_confidence INT NOT NULL DEFAULT 100,
                 payment_method VARCHAR(64) NOT NULL DEFAULT 'CASH',
                 payment_method_name VARCHAR(40),
+                transfer_detected BOOLEAN DEFAULT NULL,
                 deleted_at TIMESTAMP WITH TIME ZONE,
                 created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP

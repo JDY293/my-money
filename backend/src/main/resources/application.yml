@@ -60,7 +60,7 @@ app:
     timeout-ms: ${AI_TIMEOUT_MS:5000}
   classification:
     provider: ${CLASSIFICATION_PROVIDER:none}
-    ai-timeout-ms: ${CLASSIFICATION_AI_TIMEOUT_MS:5000}
+    ai-timeout-ms: ${CLASSIFICATION_AI_TIMEOUT_MS:7000}
     ollama:
       base-url: ${OLLAMA_BASE_URL:http://127.0.0.1:11434}
       model: ${OLLAMA_MODEL:qwen2.5:3b}

@@ -125,6 +125,7 @@ class NotificationIngestTest {
                 counterparty_name VARCHAR(200), balance_after BIGINT,
                 payment_method VARCHAR(64) NOT NULL DEFAULT 'CASH',
                 payment_method_name VARCHAR(40),
+                transfer_detected BOOLEAN DEFAULT NULL,
                 deleted_at TIMESTAMP WITH TIME ZONE,
                 created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
@@ -207,7 +208,7 @@ class NotificationIngestTest {
         assertEquals(HttpStatus.UNAUTHORIZED, badToken.getStatus());
 
         // 5. Ingest valid notification transaction
-        var req = new IngestTransactionRequest("evt-1-" + sfx, "KAKAOBANK", "EXPENSE", 4500, LocalDate.of(2026, 12, 28), "스타벅스 강남점", "");
+        var req = new IngestTransactionRequest("evt-1-" + sfx, "KAKAOBANK", "EXPENSE", 4500, LocalDate.of(2026, 12, 28), "스타벅스 강남점", "", "NORMAL", null, false);
         var res1 = service.ingestTransaction(paired.deviceToken(), req);
         assertEquals("INGESTED", res1.status());
         assertFalse(res1.duplicate());

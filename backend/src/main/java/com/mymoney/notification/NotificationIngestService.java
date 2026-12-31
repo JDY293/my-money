@@ -659,6 +659,7 @@ public class NotificationIngestService {
 
         String counterparty = req.counterparty() == null ? "" : req.counterparty().trim();
         String memo = req.memo() == null ? "" : req.memo().trim();
+        Boolean transferDetected = req.transferDetected();
 
         UUID categoryId;
         String categorySource;
@@ -667,19 +668,28 @@ public class NotificationIngestService {
         String title;
         try {
             MerchantClassificationService.ClassificationDecision decision =
-                classificationService.classifyAndResolve(userId, txType, counterparty, memo, bankCode);
+                classificationService.classifyAndResolve(userId, txType, counterparty, memo, bankCode, transferDetected);
             categoryId = decision.categoryId();
             categorySource = decision.categorySource();
             categoryConfidence = decision.confidence();
             clsNeedsReview = decision.needsReview();
             title = decision.title();
         } catch (Exception ex) {
-            TransactionCategorizer.Classification cls = categorizer.classify(txType, counterparty, memo);
-            categoryId = resolveCategoryId(userId, txType, cls.categoryName());
-            categorySource = "AUTO";
-            categoryConfidence = cls.confidence();
-            clsNeedsReview = cls.needsReview();
-            title = counterparty.isEmpty() ? bankCode + " 알림 거래" : counterparty;
+            if (Boolean.TRUE.equals(transferDetected) || transferDetected == null) {
+                categoryId = resolveCategoryId(userId, txType, "기타");
+                categorySource = "AUTO";
+                categoryConfidence = 30;
+                clsNeedsReview = true;
+                String fallbackLabel = Boolean.TRUE.equals(transferDetected) ? " 이체 거래" : " 알림 거래";
+                title = counterparty.isEmpty() ? bankCode + fallbackLabel : counterparty;
+            } else {
+                TransactionCategorizer.Classification cls = categorizer.classify(txType, counterparty, memo);
+                categoryId = resolveCategoryId(userId, txType, cls.categoryName());
+                categorySource = "AUTO";
+                categoryConfidence = cls.confidence();
+                clsNeedsReview = cls.needsReview();
+                title = counterparty.isEmpty() ? bankCode + " 알림 거래" : counterparty;
+            }
         }
 
         UUID accountId = resolveMatchedAccountId(userId, bankCode, req.maskedAccountNumber());
@@ -694,12 +704,12 @@ public class NotificationIngestService {
                     id, user_id, tx_type, amount, tx_date, category_id, account_id,
                     title, memo, source_type, external_tx_id,
                     tx_status, category_source, category_confidence, counterparty_name,
-                    payment_method, payment_method_name
+                    payment_method, payment_method_name, transfer_detected
                 ) VALUES (
                     :id, :uid, :txType, :amount, :txDate, :catId, :accId,
                     :title, :memo, 'ANDROID_NOTIFICATION', :extId,
                     :txStatus, :catSource, :confidence, :counterparty,
-                    :paymentMethod, :paymentMethodName
+                    :paymentMethod, :paymentMethodName, :transferDetected
                 )
                 """,
                 new MapSqlParameterSource()
@@ -719,6 +729,7 @@ public class NotificationIngestService {
                     .addValue("counterparty", counterparty.isEmpty() ? null : counterparty)
                     .addValue("paymentMethod", defaultPaymentMethod)
                     .addValue("paymentMethodName", defaultPaymentMethodName)
+                    .addValue("transferDetected", req.transferDetected() == null ? null : dbValues.boolParam(req.transferDetected()))
             );
         } catch (DuplicateKeyException ex) {
             // Only treat as idempotent duplicate if the exact ANDROID_NOTIFICATION eventId already exists.

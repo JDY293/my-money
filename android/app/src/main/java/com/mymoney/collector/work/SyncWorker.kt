@@ -178,6 +178,9 @@ class SyncWorker(
             if (!acct.isNullOrEmpty()) {
                 map["maskedAccountNumber"] = acct
             }
+            if (item.transferDetected != null) {
+                map["transferDetected"] = item.transferDetected
+            }
             return map
         }
 

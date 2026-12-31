@@ -95,7 +95,8 @@ data class NotificationEventEntity(
     val lastError: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-    val maskedAccountNumber: String? = null
+    val maskedAccountNumber: String? = null,
+    val transferDetected: Boolean? = null
 )
 
 @Dao
@@ -213,7 +214,7 @@ interface NotificationEventDao {
     suspend fun countByStatus(status: String): Int
 }
 
-@Database(entities = [NotificationEventEntity::class], version = 4, exportSchema = false)
+@Database(entities = [NotificationEventEntity::class], version = 5, exportSchema = false)
 abstract class CollectorDatabase : RoomDatabase() {
     abstract fun eventDao(): NotificationEventDao
 
@@ -260,6 +261,18 @@ abstract class CollectorDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Non-destructive v4 -> v5 migration adding nullable transferDetected column.
+         * Preserves all existing queued rows (transferDetected = NULL means unknown, NOT false).
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE notification_events ADD COLUMN transferDetected INTEGER DEFAULT NULL"
+                )
+            }
+        }
+
         // No fallbackToDestructiveMigration() — preserves offline queue across upgrades
         fun get(context: Context): CollectorDatabase =
             instance ?: synchronized(this) {
@@ -268,7 +281,7 @@ abstract class CollectorDatabase : RoomDatabase() {
                     CollectorDatabase::class.java,
                     "mymoney_collector.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build().also { instance = it }
             }
     }

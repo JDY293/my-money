@@ -118,7 +118,8 @@ class BankNotificationListener : NotificationListenerService() {
             status = status,
             txStatus = parsed.txStatus,
             reviewFlags = effectiveFlags,
-            maskedAccountNumber = parsed.maskedAccountNumber
+            maskedAccountNumber = parsed.maskedAccountNumber,
+            transferDetected = parsed.transferDetected
         )
 
         scope.launch {

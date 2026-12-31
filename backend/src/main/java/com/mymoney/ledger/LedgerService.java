@@ -391,17 +391,32 @@ public class LedgerService {
         );
 
         // Learn USER-priority merchant rule when user edits category on INCOME/EXPENSE
+        // ONLY when transfer_detected is explicitly FALSE (0).
+        // Both TRUE (confirmed transfer) and NULL (unknown) MUST NOT pollute merchant_classification_rules.
         if (categoryChanged && nextCat != null && ("INCOME".equals(nextType) || "EXPENSE".equals(nextType))) {
             try {
-                List<String> cpRows = jdbc.queryForList(
-                    "SELECT counterparty_name FROM transactions WHERE id = :id AND user_id = :uid",
-                    Map.of("id", dbValues.idParam(id), "uid", dbValues.idParam(userId)),
-                    String.class
+                List<Map<String, Object>> metaRows = jdbc.queryForList(
+                    "SELECT counterparty_name, transfer_detected FROM transactions WHERE id = :id AND user_id = :uid",
+                    Map.of("id", dbValues.idParam(id), "uid", dbValues.idParam(userId))
                 );
-                String cp = (!cpRows.isEmpty() && cpRows.get(0) != null && !cpRows.get(0).isBlank())
-                    ? cpRows.get(0)
-                    : nextTitle;
-                classificationService.learnFromUserUpdate(userId, nextType, cp, nextTitle, nextCat);
+                boolean isConfirmedNonTransfer = false;
+                String cp = nextTitle;
+                if (!metaRows.isEmpty()) {
+                    Map<String, Object> row = metaRows.get(0);
+                    Object td = row.get("transfer_detected");
+                    if (td instanceof Boolean b) {
+                        isConfirmedNonTransfer = !b;
+                    } else if (td instanceof Number n) {
+                        isConfirmedNonTransfer = n.intValue() == 0;
+                    }
+                    Object rawCp = row.get("counterparty_name");
+                    if (rawCp != null && !rawCp.toString().isBlank()) {
+                        cp = rawCp.toString();
+                    }
+                }
+                if (isConfirmedNonTransfer) {
+                    classificationService.learnFromUserUpdate(userId, nextType, cp, nextTitle, nextCat);
+                }
             } catch (Exception ex) {
                 // Learning runs in REQUIRES_NEW so failures never abort or roll back the transaction edit.
                 log.warn("Merchant rule learning failed after transaction update txId={} error={}", id, ex.getClass().getSimpleName());

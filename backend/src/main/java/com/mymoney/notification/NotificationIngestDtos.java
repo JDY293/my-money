@@ -51,7 +51,8 @@ public final class NotificationIngestDtos {
         @Size(max = 200) String counterparty,
         @Size(max = 500) String memo,
         @Size(max = 16) String txStatus,
-        @Size(max = 64) String maskedAccountNumber
+        @Size(max = 64) String maskedAccountNumber,
+        Boolean transferDetected
     ) {
         public IngestTransactionRequest(
             String eventId,
@@ -62,7 +63,7 @@ public final class NotificationIngestDtos {
             String counterparty,
             String memo
         ) {
-            this(eventId, bankCode, txType, amount, occurredDate, counterparty, memo, null, null);
+            this(eventId, bankCode, txType, amount, occurredDate, counterparty, memo, null, null, null);
         }
 
         public IngestTransactionRequest(
@@ -75,7 +76,21 @@ public final class NotificationIngestDtos {
             String memo,
             String txStatus
         ) {
-            this(eventId, bankCode, txType, amount, occurredDate, counterparty, memo, txStatus, null);
+            this(eventId, bankCode, txType, amount, occurredDate, counterparty, memo, txStatus, null, null);
+        }
+
+        public IngestTransactionRequest(
+            String eventId,
+            String bankCode,
+            String txType,
+            long amount,
+            LocalDate occurredDate,
+            String counterparty,
+            String memo,
+            String txStatus,
+            String maskedAccountNumber
+        ) {
+            this(eventId, bankCode, txType, amount, occurredDate, counterparty, memo, txStatus, maskedAccountNumber, null);
         }
     }
 

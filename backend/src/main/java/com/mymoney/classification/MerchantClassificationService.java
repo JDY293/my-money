@@ -37,6 +37,11 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class MerchantClassificationService {
     private static final Logger log = LoggerFactory.getLogger(MerchantClassificationService.class);
     private static final int MIN_CONFIDENCE_TO_ACCEPT_AI = 60;
+    // Verified explicit merchant -> representative existing category mappings (NO new categories created).
+    private static final Map<String, String> VERIFIED_MERCHANT_CATEGORIES = Map.of(
+        "ikea", "쇼핑",
+        "이케아", "쇼핑"
+    );
 
     private final NamedParameterJdbcTemplate jdbc;
     private final DbValues dbValues;
@@ -51,7 +56,7 @@ public class MerchantClassificationService {
         TransactionCategorizer ruleCategorizer,
         AiMerchantClassifier aiClassifier,
         PlatformTransactionManager txManager,
-        @Value("${app.classification.ai-timeout-ms:2000}") long aiTimeoutMs
+        @Value("${app.classification.ai-timeout-ms:7000}") long aiTimeoutMs
     ) {
         this.jdbc = jdbc;
         this.dbValues = dbValues;
@@ -77,22 +82,66 @@ public class MerchantClassificationService {
         String memo,
         String bankCode
     ) {
+        return classifyAndResolve(userId, txType, rawCounterparty, memo, bankCode, Boolean.FALSE);
+    }
+
+    public ClassificationDecision classifyAndResolve(
+        UUID userId,
+        String txType,
+        String rawCounterparty,
+        String memo,
+        String bankCode,
+        Boolean transferDetected
+    ) {
         MerchantNameNormalizer.NormalizedMerchant norm = MerchantNameNormalizer.normalize(rawCounterparty);
         String conciseTitle = MerchantNameNormalizer.buildConciseTitle(txType, norm.displayName(), bankCode);
         Map<String, UUID> userCategories = loadUserCategoriesByName(userId, txType);
         UUID fallbackOtherId = userCategories.get("기타");
 
+        // 0. Explicit bank transfer transactions (TRUE) are NEVER classified as merchants,
+        //    NEVER sent to AI, and NEVER stored in merchant_classification_rules.
+        if (Boolean.TRUE.equals(transferDetected) || "TRANSFER".equals(txType)) {
+            return new ClassificationDecision(fallbackOtherId, conciseTitle, "AUTO", 30, true, "TRANSFER_SKIP");
+        }
+
+        // 0b. Unknown transfer status (NULL) MUST NOT be treated as a general merchant:
+        //     skip history, deterministic rules, verified mappings, and AI completely.
+        if (transferDetected == null) {
+            return new ClassificationDecision(fallbackOtherId, conciseTitle, "AUTO", 30, true, "TRANSFER_UNKNOWN_SKIP_AI");
+        }
+
         if (norm.key().isEmpty()) {
             return new ClassificationDecision(fallbackOtherId, conciseTitle, "AUTO", 20, true, "EMPTY_MERCHANT");
         }
 
-        // 1. Reuse existing per-user merchant history (NO AI call!)
+        // 1. Reuse existing per-user merchant history (USER priority, NO AI call!)
         ClassificationDecision fromHistory = findHistoryDecision(userId, txType, norm.key(), userCategories, conciseTitle);
         if (fromHistory != null) {
             return fromHistory;
         }
 
-        // 2. Try pluggable AI classifier with strict timeout & DB category validation
+        // 2. Deterministic rule-based classification BEFORE AI (0ms, no CPU/model call for known merchants)
+        TransactionCategorizer.Classification rule = ruleCategorizer.classify(txType, norm.displayName(), memo);
+        UUID ruleCatId = userCategories.get(rule.categoryName());
+        if (ruleCatId != null && !rule.needsReview()) {
+            saveLearnedRuleIfAbsent(userId, txType, norm.key(), norm.displayName(), conciseTitle, ruleCatId, "RULE", rule.confidence());
+            return new ClassificationDecision(ruleCatId, conciseTitle, "AUTO", rule.confidence(), false, "RULE");
+        }
+
+        // 3. Verified explicit merchant mapping (only when user has that exact registered category)
+        String verifiedCatName = "EXPENSE".equals(txType) ? VERIFIED_MERCHANT_CATEGORIES.get(norm.key()) : null;
+        if (verifiedCatName != null) {
+            UUID verifiedCatId = userCategories.get(verifiedCatName);
+            if (verifiedCatId != null) {
+                saveLearnedRuleIfAbsent(userId, txType, norm.key(), norm.displayName(), conciseTitle, verifiedCatId, "RULE", 90);
+                return new ClassificationDecision(verifiedCatId, conciseTitle, "AUTO", 90, false, "VERIFIED_MAP");
+            }
+        }
+
+        // 4. Only confirmed non-transfer transactions (transferDetected == FALSE) reach AI.
+
+        // 4. Try pluggable AI classifier ONLY for novel/ambiguous merchants.
+        //    AI results are ALWAYS recommendation-only (needsReview=true), never auto-finalized even at confidence=100.
         if (!userCategories.isEmpty()) {
             List<String> availableNames = List.copyOf(userCategories.keySet());
             AiMerchantClassifier.AiClassificationRequest req =
@@ -111,7 +160,7 @@ public class MerchantClassificationService {
                         title,
                         "AI",
                         Math.min(100, Math.max(0, aiResult.confidence())),
-                        aiResult.confidence() < 75,
+                        true,
                         "AI:" + aiResult.provider()
                     );
                 }
@@ -119,13 +168,7 @@ public class MerchantClassificationService {
             }
         }
 
-        // 3. Rule-based fallback strictly mapped to user's existing DB categories
-        TransactionCategorizer.Classification rule = ruleCategorizer.classify(txType, norm.displayName(), memo);
-        UUID ruleCatId = userCategories.get(rule.categoryName());
-        if (ruleCatId != null && !rule.needsReview()) {
-            saveLearnedRuleIfAbsent(userId, txType, norm.key(), norm.displayName(), conciseTitle, ruleCatId, "RULE", rule.confidence());
-            return new ClassificationDecision(ruleCatId, conciseTitle, "AUTO", rule.confidence(), false, "RULE");
-        }
+        // 5. Fallback to '기타' (needsReview = true) when neither history, deterministic rule, verified map, nor AI resolved it
         return new ClassificationDecision(
             ruleCatId != null ? ruleCatId : fallbackOtherId,
             conciseTitle,
@@ -252,7 +295,9 @@ public class MerchantClassificationService {
         String title = r.get("default_title") != null ? String.valueOf(r.get("default_title")) : fallbackTitle;
         int conf = r.get("confidence") instanceof Number n ? n.intValue() : 100;
         String txCatSource = "USER".equals(src) ? "USER" : ("AI".equals(src) ? "AI" : "AUTO");
-        return new ClassificationDecision(catId, title, txCatSource, conf, !"USER".equals(src) && conf < 75, "HISTORY:" + src);
+        // AI rules ALWAYS remain needsReview=true (recommendation-only) when reused; USER rules auto-apply.
+        boolean needsReview = !"USER".equals(src) && ("AI".equals(src) || conf < 75);
+        return new ClassificationDecision(catId, title, txCatSource, conf, needsReview, "HISTORY:" + src);
     }
 
     private void saveLearnedRuleIfAbsent(
